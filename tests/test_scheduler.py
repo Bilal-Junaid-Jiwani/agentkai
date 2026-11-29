@@ -580,3 +580,89 @@ def test_run_job_shell_success_records_run_and_disables_oneshot(tmp_path):
     assert res["status"] == "done"
     assert s.get("once-shell").enabled is False
     s.close()
+
+
+def test_run_job_shell_timeout_is_error_not_raise(tmp_path, monkeypatch):
+    """A shell job that hangs past the 600s subprocess timeout used to
+    raise TimeoutExpired out of run_job: no error status, no job_runs
+    row, the one-shot stayed enabled, run_due aborted the sweep, and
+    the dashboard /run endpoint 500ed. It is an error like any other
+    shell failure, and the run is recorded.
+
+    The timeout is stubbed at subprocess.run (no real command runs,
+    nothing hangs): the point under test is run_job's handling of the
+    failure, not the 600s wait itself.
+    """
+    import subprocess
+
+    import agentkai.scheduler as sched_mod
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("sleep 700", 600)
+
+    monkeypatch.setattr(sched_mod.subprocess, "run", boom)
+    s = Scheduler(db=tmp_path / "sched.db")
+    s.add(Job(name="slow", schedule="*/15 * * * *", command="echo hi"))
+    res = s.run_job("slow")
+    assert res["status"] == "error"
+    assert "timed out after 600s" in res["summary"]
+    runs = s.job_runs("slow")
+    assert len(runs) == 1 and runs[0]["status"] == "error"
+    # A failed run still anchors last_run, so the job is not
+    # immediately due again on the next sweep.
+    assert s.get("slow").last_run
+
+    s.add(Job(name="once-slow", schedule="@at:2026-09-29T10:00",
+              command="echo once", job_type="at"))
+    res = s.run_job("once-slow")
+    assert res["status"] == "error"
+    assert s.get("once-slow").enabled is False
+    s.close()
+
+
+def test_run_job_shell_start_failure_is_error(tmp_path, monkeypatch):
+    """If the shell itself cannot start (OSError), run_job reports an
+    error instead of raising — same contract as a timeout or refusal."""
+    import agentkai.scheduler as sched_mod
+
+    def boom(*a, **k):
+        raise OSError("no such shell")
+
+    monkeypatch.setattr(sched_mod.subprocess, "run", boom)
+    s = Scheduler(db=tmp_path / "sched.db")
+    s.add(Job(name="broken", schedule="*/15 * * * *", command="echo hi"))
+    res = s.run_job("broken")
+    assert res["status"] == "error"
+    assert "failed to start" in res["summary"]
+    runs = s.job_runs("broken")
+    assert len(runs) == 1 and runs[0]["status"] == "error"
+    s.close()
+
+
+def test_run_due_continues_past_shell_timeout(tmp_path, monkeypatch):
+    """run_due used to abort the whole sweep when one shell job raised.
+    A timed-out job now yields an error result and the next due job
+    still runs."""
+    import subprocess
+
+    import agentkai.scheduler as sched_mod
+
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd)
+        if "slow" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 600)
+        return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(sched_mod.subprocess, "run", run)
+    s = Scheduler(db=tmp_path / "sched.db")
+    s.add(Job(name="slow", schedule="* * * * *", command="echo slow",
+              created_ts=dt("2026-09-29T10:00").isoformat()))
+    s.add(Job(name="quick", schedule="* * * * *", command="echo quick",
+              created_ts=dt("2026-09-29T10:00").isoformat()))
+    results = s.run_due(now=dt("2026-09-29T10:01"))
+    assert {r["name"]: r["status"] for r in results} == {
+        "slow": "error", "quick": "done"}
+    assert len(calls) == 2
+    s.close()

@@ -473,8 +473,25 @@ class Scheduler:
         if reason is not None:
             return {"error": "job command refused by the safety "
                              f"blocklist: {reason}"}
-        p = subprocess.run(row["command"], shell=True, capture_output=True,
-                           text=True, timeout=600)
+        try:
+            p = subprocess.run(row["command"], shell=True, capture_output=True,
+                               text=True, timeout=600)
+        except subprocess.TimeoutExpired as exc:
+            # A hung shell job must report as an error, not crash the
+            # caller: run_job records it in job_runs, run_due keeps
+            # sweeping the remaining jobs, and the dashboard /run
+            # endpoint answers instead of 500ing. The process is
+            # already killed by subprocess.run on timeout; keep any
+            # partial output for diagnosis.
+            partial = ((exc.stdout or "") + (exc.stderr or ""))[-1000:]
+            msg = "shell command timed out after 600s"
+            if partial.strip():
+                msg += f": {partial.strip()}"
+            return {"error": msg}
+        except OSError as exc:
+            # e.g. the shell itself cannot start: same contract as a
+            # refusal — an error dict, never a raise.
+            return {"error": f"shell failed to start: {exc}"}
         self._stamp(name)
         return {"exit_code": p.returncode,
                 "output": (p.stdout + p.stderr)[-4000:]}
@@ -510,6 +527,10 @@ class Scheduler:
                 status = "done"
                 summary = f"shell exit {out.get('exit_code')}"
             self._record_run(name, started, finished, status, summary)
+            # Anchor last_run like the agent branch does: without it a
+            # failed shell run (refusal, timeout) stays immediately
+            # due and run_due would retry it on every sweep.
+            self._stamp(name, when=finished)
             if job.is_oneshot:
                 self._set_enabled(name, False)
             return {"name": name, "status": status, "summary": summary,

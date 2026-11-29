@@ -79,7 +79,7 @@ to configure it — nothing is faked.
 | GET | `/api/scheduler/jobs` | `{db, jobs: [{name, schedule, command, prompt, model_alias, job_type, enabled, last_run}]}` — wired to the real `Scheduler` SQLite store |
 | POST | `/api/scheduler/jobs` | body `{name, schedule, command?, prompt?, model_alias?, job_type?, enabled?}` → `{ok, name, created, job}`. Creates or updates a job; `schedule` is a 5-field cron or `@at:<ISO>` for one-shots (type `at`). `command` or `prompt` required for `cron`/`at` types. 400 on invalid schedule/type/payload; 201 on create, 200 on update |
 | DELETE | `/api/scheduler/jobs/{name}` | → `{ok, name}`. 404 if unknown |
-| POST | `/api/scheduler/jobs/{name}/run` | Runs the job now regardless of schedule → `{name, status, summary, started_ts, finished_ts}`. 404 if unknown, 400 if the job is disabled |
+| POST | `/api/scheduler/jobs/{name}/run` | Runs the job now regardless of schedule → `{name, status, summary, started_ts, finished_ts}`. 404 if unknown, 400 if the job is disabled. A failed run (agent error, refused/blocked shell command, shell timeout or start failure) returns `status: "error"` with the reason in `summary` and is recorded in `job_runs` — never a 500 |
 
 ## Roadmap (contract additions, not changes)
 

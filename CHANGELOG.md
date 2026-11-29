@@ -3,6 +3,29 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.46] - 2026-11-29
+
+### Fixed
+- **A shell job that hung past its 600s timeout crashed `run_job`
+  instead of reporting an error.** `run_once` called
+  `subprocess.run(..., timeout=600)` with no exception handling, and
+  the shell branch of `run_job` — unlike the agent branch — had no
+  `try/except` around it, so a `TimeoutExpired` (or an `OSError` if
+  the shell itself could not start) propagated out: no error status,
+  no row in `job_runs`, a one-shot shell job stayed enabled,
+  `run_due` aborted the whole sweep so later due jobs never ran, and
+  the dashboard `POST /api/scheduler/jobs/{name}/run` answered 500.
+  Reproduced against the old code with the subprocess call stubbed to
+  raise (no real command run, nothing hung). `run_once` now returns
+  an `{"error": ...}` dict for timeouts (with any partial output) and
+  start failures, matching its existing refusal contract, so
+  `run_job` reports `status: "error"`, records the run, and disables
+  one-shot shell jobs — and the shell branch now stamps `last_run`
+  like the agent branch, so a failed shell run is not immediately due
+  again on the next sweep. Pinned by scheduler tests: timeout and
+  start-failure paths (stubbed), and a `run_due` sweep that continues
+  past a timed-out job to the next due job.
+
 ## [0.6.45] - 2026-11-28
 
 ### Fixed
