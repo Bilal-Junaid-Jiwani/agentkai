@@ -3,6 +3,25 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.47] - 2026-11-30
+
+### Fixed
+- **Every inbound WebChat message froze the chat server for 10 seconds.**
+  `handle_client_text` runs on the websocket event loop (inside the
+  connection handler), and it emitted the typing indicator via
+  `_emit_sync`, which blocks on `fut.result(timeout=10)` — but the loop
+  can only run the scheduled `_emit` coroutine once that call returns,
+  so the send deadlocked against its own loop until the timeout fired:
+  the typing indicator arrived 10s late, other connected clients got
+  nothing, and pings stalled, once per message. Reproduced against the
+  old code with an instant fake transport: `handle_client_text` took
+  exactly 10.00s. `_emit_sync` now detects it is running on the loop
+  thread and schedules the emit fire-and-forget instead of blocking;
+  calls from worker threads (agent replies via `_ws_send`) still block
+  as before. Pinned by a channels test that drives
+  `handle_client_text` on a real loop and asserts a second queued
+  callback runs within 2s and the typing indicator is still delivered.
+
 ## [0.6.46] - 2026-11-29
 
 ### Fixed

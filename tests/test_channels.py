@@ -417,6 +417,71 @@ def test_webchat_handle_and_send():
     assert msgs and msgs[-1]["text"] == "reply here"
 
 
+def test_webchat_handle_does_not_block_loop():
+    """Inbound webchat text must not freeze the websocket loop.
+
+    ``handle_client_text`` runs on the loop thread (inside the
+    connection handler), and the old ``_emit_sync`` blocked on
+    ``fut.result()`` there — but the loop can only run the scheduled
+    emit once that call returns, so every inbound message stalled the
+    whole server for the full 10s timeout. Reproduced before the fix:
+    the call took exactly 10.00s with an instant fake transport.
+    """
+    import asyncio
+    import json
+
+    from agentkai.channels.webchat import WebChatChannel
+
+    class FakeWS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, data):
+            self.sent.append(data)
+
+    class LoopWeb(WebChatChannel):
+        def __init__(self):
+            self._connections = {}
+            self._typing = set()
+            self._loop = None
+            self.on_message = None
+
+    ch = LoopWeb()
+    ws = FakeWS()
+    ch._connections["peer1"] = ws
+    got = []
+    ch.on_message = got.append
+
+    loop = asyncio.new_event_loop()
+    ch._loop = loop
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        done = threading.Event()
+        marker = threading.Event()
+
+        def call_on_loop():
+            ch.handle_client_text("peer1", "hello")
+            done.set()
+
+        loop.call_soon_threadsafe(call_on_loop)
+        loop.call_soon_threadsafe(marker.set)
+        # A callback queued behind the message must run promptly, not
+        # after a 10s _emit_sync timeout.
+        assert marker.wait(timeout=2), "loop stalled by handle_client_text"
+        assert done.wait(timeout=2)
+        assert len(got) == 1 and got[0].text == "hello"
+        # The typing indicator is still delivered (scheduled, not dropped).
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not ws.sent:
+            time.sleep(0.02)
+        assert ws.sent, "typing indicator never sent"
+        assert json.loads(ws.sent[0]) == {"type": "typing", "on": True}
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+
+
 def test_whatsapp_bridge_fake_sidecar():
     from agentkai.channels.whatsapp import WhatsAppBridge
 

@@ -150,7 +150,27 @@ class WebChatChannel(Channel):
             self._connections.pop(peer_id, None)
 
     def _emit_sync(self, peer_id: str, payload: dict) -> None:
+        """Emit from a non-loop thread, blocking until the send lands.
+
+        Called from the websocket loop itself (``handle_client_text``
+        runs there, inside the connection handler), blocking on
+        ``fut.result()`` deadlocks: the loop can only run the scheduled
+        ``_emit`` once this call returns, so every inbound message froze
+        the whole server for the full 10s timeout and the typing
+        indicator arrived 10s late. From the loop thread the emit is
+        therefore scheduled fire-and-forget instead — the coroutine runs
+        as soon as the current handler yields.
+        """
         if self._loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            self._loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(
+                    self._emit(peer_id, payload)))
             return
         fut = asyncio.run_coroutine_threadsafe(
             self._emit(peer_id, payload), self._loop)
