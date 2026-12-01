@@ -46,8 +46,24 @@ class Event:
 
     @staticmethod
     def from_dict(d: dict) -> "Event":
-        return Event(seq=d["seq"], ts=d["ts"], type=d["type"],
-                     data=d.get("data", {}))
+        """Build an Event from a parsed JSON line.
+
+        Raises ValueError (never KeyError/TypeError) on a malformed
+        record, so callers that scan a log can treat every bad line
+        the same way.
+        """
+        if not isinstance(d, dict):
+            raise ValueError(f"event is not a mapping: {d!r}")
+        try:
+            seq = int(d["seq"])
+            ts = str(d["ts"])
+            etype = str(d["type"])
+            data = d.get("data", {}) or {}
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"malformed event record: {d!r}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"malformed event record: {d!r}")
+        return Event(seq=seq, ts=ts, type=etype, data=data)
 
 
 class EventLog:
@@ -67,16 +83,24 @@ class EventLog:
             self._listeners.append(on_event)
         # Resume the sequence when reopening an existing run's log, so
         # seqs stay unique and replay order is stable across sessions.
+        # A crash mid-write leaves a partial line; it must not abort
+        # the scan (the old whole-loop try/except did exactly that,
+        # so seqs could collide with lines written after the bad one).
         self._seq = 0
         if self.path.exists():
             try:
-                for line in self.path.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if line:
-                        self._seq = max(self._seq,
-                                        int(json.loads(line).get("seq", 0)))
+                text = self.path.read_text(encoding="utf-8")
             except Exception:
-                pass
+                text = ""
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    self._seq = max(self._seq,
+                                    int(json.loads(line).get("seq", 0)))
+                except (ValueError, TypeError, AttributeError):
+                    continue  # partial/corrupt line: skip, keep scanning
         # Open in append mode once; flush after every record.
         self._fh = open(self.path, "a", encoding="utf-8")
 
@@ -132,15 +156,27 @@ class EventLog:
 
 
 def replay(run_id: str, root: str | Path = DEFAULT_ROOT) -> Iterator[Event]:
-    """Yield every event of a finished (or live) run, in order."""
+    """Yield every event of a finished (or live) run, in order.
+
+    A line that does not parse — a partial line left by a crash or
+    kill mid-write, or a record missing its fields — is skipped, not
+    fatal: the log is append-only, so one bad line must not destroy
+    the rest of the run's history (before this fix, a single truncated
+    tail line made ``runs show``, ``runs list`` and ``summarize`` all
+    raise JSONDecodeError for the whole run).
+    """
     path = Path(root).expanduser() / run_id / "events.jsonl"
     if not path.exists():
         raise FileNotFoundError(f"no event log for run {run_id!r} at {path}")
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
-            if line:
+            if not line:
+                continue
+            try:
                 yield Event.from_dict(json.loads(line))
+            except (json.JSONDecodeError, ValueError):
+                continue
 
 
 def list_runs(root: str | Path = DEFAULT_ROOT) -> list[str]:

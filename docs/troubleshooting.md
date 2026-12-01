@@ -127,4 +127,6 @@ Run with the failing command's full output, check
 `~/.agentkai/runs/<run_id>/events.jsonl` for the exact tool error, and
 open an issue at
 https://github.com/Bilal-Junaid-Jiwani/agentkai/issues with the log
-(redact any keys first — they should never appear, but check).
+(redact any keys first — they should never appear, but check). If a run
+was killed mid-write, the log's last line may be cut off — `runs show`
+and `runs list` skip the partial line and show the rest of the run.

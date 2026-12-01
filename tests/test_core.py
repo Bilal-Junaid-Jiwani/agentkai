@@ -292,6 +292,53 @@ def test_event_seq_resumes_on_reopen(tmp_path):
     assert seqs == [1, 2]
 
 
+def _write_log(root, run_id, lines):
+    d = root / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "events.jsonl").write_text("\n".join(lines) + "\n",
+                                    encoding="utf-8")
+
+
+def test_replay_skips_corrupt_lines(tmp_path):
+    """A crash mid-write leaves a partial tail line; replay must still
+    return the good events instead of raising for the whole run."""
+    root = tmp_path / "runs"
+    good_start = json.dumps({"seq": 1, "ts": "t", "type": "run_start",
+                             "data": {"model": "m"}})
+    good_end = json.dumps({"seq": 4, "ts": "t", "type": "run_end",
+                           "data": {"status": "done",
+                                    "final_text": "finished"}})
+    _write_log(root, "r-corrupt", [
+        good_start,
+        '{"seq": 2, "ts": "t", "type": "tool_c',  # truncated mid-write
+        json.dumps({"type": "tool_call"}),  # valid JSON, missing fields
+        good_end,
+    ])
+    evs = list(replay("r-corrupt", root))
+    assert [e.type for e in evs] == ["run_start", "run_end"]
+    assert [e.seq for e in evs] == [1, 4]
+    # summarize is built on replay: it must work too, not raise.
+    s = summarize("r-corrupt", root)
+    assert s["status"] == "done"
+    assert s["final_text"] == "finished"
+
+
+def test_event_seq_resumes_past_corrupt_line(tmp_path):
+    """The seq-resume scan must not stop at a corrupt line, or the next
+    record would reuse a seq already in the log."""
+    root = tmp_path / "runs"
+    _write_log(root, "r1", [
+        json.dumps({"seq": 1, "ts": "t", "type": "run_start", "data": {}}),
+        '{"seq": 2, "ts": "t", "type": "tool_c',  # truncated mid-write
+        json.dumps({"seq": 3, "ts": "t", "type": "tool_call", "data": {}}),
+    ])
+    log = EventLog(run_id="r1", root=root)
+    log.record("run_end")
+    log.close()
+    seqs = [e.seq for e in replay("r1", root)]
+    assert seqs == [1, 3, 4]
+
+
 # -- 5. aliases -------------------------------------------------------------------
 
 def test_alias_resolution():

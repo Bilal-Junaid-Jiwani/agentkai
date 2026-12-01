@@ -3,6 +3,28 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.48] - 2026-12-01
+
+### Fixed
+- **One truncated line in a run's event log hid the whole run.**
+  A run killed mid-write (or a crash during a flush) leaves a partial
+  final line in `~/.agentkai/runs/<run_id>/events.jsonl`, and `replay`
+  raised `JSONDecodeError` on it — so `agentkai runs show <id>` died
+  with a traceback, `agentkai runs list` died for every run, and
+  `summarize` died too. Reproduced against the old code with a log
+  whose last line was cut mid-write: replay and summarize both raised.
+  `replay` now skips lines that do not parse (bad JSON, or a record
+  missing its fields) and yields the good events; `Event.from_dict`
+  raises `ValueError` on malformed records instead of `KeyError`/
+  `TypeError`, so every bad line is treated the same way. The
+  sequence-resume scan in `EventLog.__init__` had the same shape of
+  bug — its whole-loop `try/except` stopped at the first bad line, so
+  a reopened log could reuse a seq already in the file; the scan is
+  now per-line, so it resumes past the corrupt line. Pinned by
+  `test_core` replay/seq tests and `runs show`/`runs list` CLI tests
+  that seed a log with a truncated tail line. Noted in
+  docs/troubleshooting.md.
+
 ## [0.6.47] - 2026-11-30
 
 ### Fixed

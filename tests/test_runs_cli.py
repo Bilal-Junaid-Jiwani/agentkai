@@ -102,3 +102,35 @@ def test_runs_show_json(tmp_path, monkeypatch):
     assert [e["type"] for e in evs] == [
         "run_start", "tool_call", "tool_result", "approval", "run_end"]
     assert evs[0]["seq"] == 1 and evs[-1]["seq"] == 5
+
+
+def _append_corrupt_tail(root, run_id):
+    """Simulate a kill mid-write: truncate the log's last line."""
+    path = root / run_id / "events.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:-1])
+                    + "\n{\"seq\": 99, \"ts\": \"t\", \"type\": \"tool_c",
+                    encoding="utf-8")
+
+
+def test_runs_show_survives_corrupt_tail_line(tmp_path, monkeypatch):
+    """A run killed mid-write used to make `runs show` die with a
+    JSONDecodeError traceback; it must now show the good events."""
+    _seed_run(tmp_path / "runs", "run-cut")
+    _append_corrupt_tail(tmp_path / "runs", "run-cut")
+    result = _invoke(monkeypatch, tmp_path, ["runs", "show", "run-cut"])
+    assert result.exit_code == 0, result.output
+    assert "run_start" in result.output and "run_end" not in result.output
+    # The truncated run_end is gone, but the rest of the run replays.
+
+
+def test_runs_list_survives_corrupt_run(tmp_path, monkeypatch):
+    """One corrupt run must not take down `runs list` for every run."""
+    root = tmp_path / "runs"
+    _seed_run(root, "run-good")
+    _seed_run(root, "run-cut")
+    _append_corrupt_tail(root, "run-cut")
+    result = _invoke(monkeypatch, tmp_path, ["runs", "list"])
+    assert result.exit_code == 0, result.output
+    assert "run-good" in result.output
+    assert "run-cut" in result.output
