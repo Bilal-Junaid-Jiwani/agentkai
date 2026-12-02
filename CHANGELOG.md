@@ -3,6 +3,29 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.49] - 2026-12-02
+
+### Fixed
+- **A run killed mid-write inside a multi-byte character hid the whole
+  run.** 0.6.48 made `replay` skip truncated log lines, but a kill that
+  lands inside a multi-byte UTF-8 character leaves undecodable bytes
+  in the tail line, and the strict UTF-8 decode in `replay` raised
+  `UnicodeDecodeError` before any line could be skipped — so
+  `agentkai runs show <id>` died with a traceback, `agentkai runs
+  list` died for every run (it summarizes each run), and `summarize`
+  died too. Reproduced against the old code with a log whose tail
+  line was cut inside a euro sign: replay and summarize both raised.
+  `replay` now opens the log with `errors="replace"`, so the bad
+  bytes become U+FFFD, the line fails JSON parsing, and it is skipped
+  like any other corrupt line. The same shape of bug lived in the
+  seq-resume scan in `EventLog.__init__`: its strict `read_text`
+  raised on the undecodable file and the whole scan was dropped, so
+  `_seq` reset to 0 and the next record reused a seq already in the
+  log; the scan now reads with `errors="replace"` too, so it resumes
+  past the bad line. Pinned by replay/seq tests in `test_core` and a
+  `runs show` CLI test that seeds a log with a split multi-byte tail
+  line. Noted in docs/troubleshooting.md.
+
 ## [0.6.48] - 2026-12-01
 
 ### Fixed

@@ -339,6 +339,59 @@ def test_event_seq_resumes_past_corrupt_line(tmp_path):
     assert seqs == [1, 3, 4]
 
 
+def _write_log_bytes(root, run_id, data: bytes):
+    d = root / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "events.jsonl").write_bytes(data)
+
+
+def test_replay_skips_split_multibyte_tail(tmp_path):
+    """A kill mid-write can split a multi-byte UTF-8 character in the
+    tail line (e.g. a truncated euro sign), leaving undecodable bytes.
+    Replay used to raise UnicodeDecodeError before any line could be
+    skipped — the same shape of bug as the truncated-line fix, one
+    layer lower. The bad line must be skipped, not fatal."""
+    root = tmp_path / "runs"
+    good_start = (json.dumps({"seq": 1, "ts": "t", "type": "run_start",
+                              "data": {"model": "m"}}) + "\n").encode()
+    good_end = (json.dumps({"seq": 4, "ts": "t", "type": "run_end",
+                            "data": {"status": "done",
+                                     "final_text": "finished"}})
+                  + "\n").encode()
+    # Tail line cut mid-character: 'caf\xe2\x82' is the start of 'café'
+    # with the euro sign's bytes split by the kill.
+    bad_tail = (b'{"seq": 2, "ts": "t", "type": "llm_message", '
+                b'"data": {"text": "caf\xe2\x82')
+    _write_log_bytes(root, "r-utf8", good_start + bad_tail + b"\n"
+                     + good_end)
+    evs = list(replay("r-utf8", root))
+    assert [e.type for e in evs] == ["run_start", "run_end"]
+    assert [e.seq for e in evs] == [1, 4]
+    # summarize is built on replay: it must work too, not raise.
+    s = summarize("r-utf8", root)
+    assert s["status"] == "done"
+    assert s["final_text"] == "finished"
+
+
+def test_event_seq_resumes_past_split_multibyte_line(tmp_path):
+    """The seq-resume scan used to drop the whole file on undecodable
+    bytes (strict read_text raising), resetting _seq to 0 so the next
+    record reused a seq already in the log."""
+    root = tmp_path / "runs"
+    good = (json.dumps({"seq": 1, "ts": "t", "type": "run_start",
+                        "data": {}}) + "\n").encode()
+    good3 = (json.dumps({"seq": 3, "ts": "t", "type": "tool_call",
+                         "data": {}}) + "\n").encode()
+    bad = (b'{"seq": 2, "ts": "t", "type": "llm_message", '
+           b'"data": {"text": "caf\xe2\x82\n')
+    _write_log_bytes(root, "r1", good + bad + good3)
+    log = EventLog(run_id="r1", root=root)
+    log.record("run_end")
+    log.close()
+    seqs = [e.seq for e in replay("r1", root)]
+    assert seqs == [1, 3, 4]
+
+
 # -- 5. aliases -------------------------------------------------------------------
 
 def test_alias_resolution():

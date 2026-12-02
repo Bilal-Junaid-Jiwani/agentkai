@@ -89,8 +89,16 @@ class EventLog:
         self._seq = 0
         if self.path.exists():
             try:
-                text = self.path.read_text(encoding="utf-8")
-            except Exception:
+                # errors="replace": a kill mid-write can split a
+                # multi-byte UTF-8 char, leaving undecodable bytes in
+                # the tail line. Replacing them keeps the scan (and the
+                # good lines' seqs) intact; the bad line itself is
+                # skipped per-line below. The old strict read raised
+                # and dropped the whole scan, resetting _seq to 0 so
+                # the next record reused a seq already in the log.
+                text = self.path.read_text(encoding="utf-8",
+                                           errors="replace")
+            except OSError:
                 text = ""
             for line in text.splitlines():
                 line = line.strip()
@@ -163,12 +171,15 @@ def replay(run_id: str, root: str | Path = DEFAULT_ROOT) -> Iterator[Event]:
     fatal: the log is append-only, so one bad line must not destroy
     the rest of the run's history (before this fix, a single truncated
     tail line made ``runs show``, ``runs list`` and ``summarize`` all
-    raise JSONDecodeError for the whole run).
+    raise JSONDecodeError for the whole run). The file is opened with
+    ``errors="replace"`` for the same reason: a kill mid-write can
+    split a multi-byte UTF-8 character, and a strict decode would
+    raise UnicodeDecodeError before any line could be skipped.
     """
     path = Path(root).expanduser() / run_id / "events.jsonl"
     if not path.exists():
         raise FileNotFoundError(f"no event log for run {run_id!r} at {path}")
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
             if not line:

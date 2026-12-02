@@ -129,4 +129,5 @@ open an issue at
 https://github.com/Bilal-Junaid-Jiwani/agentkai/issues with the log
 (redact any keys first — they should never appear, but check). If a run
 was killed mid-write, the log's last line may be cut off — `runs show`
-and `runs list` skip the partial line and show the rest of the run.
+and `runs list` skip the partial line and show the rest of the run,
+even when the cut falls inside a multi-byte character.

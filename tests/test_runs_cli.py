@@ -124,6 +124,22 @@ def test_runs_show_survives_corrupt_tail_line(tmp_path, monkeypatch):
     # The truncated run_end is gone, but the rest of the run replays.
 
 
+def test_runs_show_survives_split_multibyte_tail(tmp_path, monkeypatch):
+    """Same kill-mid-write shape one layer lower: the tail line is cut
+    inside a multi-byte UTF-8 character, leaving undecodable bytes.
+    `runs show` used to die with a UnicodeDecodeError traceback; it
+    must now show the good events."""
+    _seed_run(tmp_path / "runs", "run-utf8")
+    path = tmp_path / "runs" / "run-utf8" / "events.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:-1])
+                     + b'{"seq": 99, "ts": "t", "type": "tool_c'
+                     b'"data": {"text": "caf\xe2\x82')
+    result = _invoke(monkeypatch, tmp_path, ["runs", "show", "run-utf8"])
+    assert result.exit_code == 0, result.output
+    assert "run_start" in result.output and "run_end" not in result.output
+
+
 def test_runs_list_survives_corrupt_run(tmp_path, monkeypatch):
     """One corrupt run must not take down `runs list` for every run."""
     root = tmp_path / "runs"
