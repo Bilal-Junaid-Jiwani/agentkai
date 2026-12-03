@@ -114,8 +114,7 @@ class WebChatChannel(Channel):
                         await outer._emit(peer_id, {"type": "pong"})
             finally:
                 if peer_id is not None:
-                    outer._connections.pop(peer_id, None)
-                    outer._typing.discard(peer_id)
+                    outer._unregister(peer_id, ws)
 
         async def main() -> None:
             outer._server = await websockets.serve(
@@ -147,7 +146,16 @@ class WebChatChannel(Channel):
         try:
             await ws.send(json.dumps(payload))
         except Exception:
+            self._unregister(peer_id, ws)
+
+    def _unregister(self, peer_id: str, ws: object) -> None:
+        """Drop a connection's registration — but only if it still
+        points at that socket. Two tabs (or a reconnect) can share one
+        peer_id, and the first socket closing — or failing a send — must
+        not silently cut delivery to the second, still-open one."""
+        if self._connections.get(peer_id) is ws:
             self._connections.pop(peer_id, None)
+            self._typing.discard(peer_id)
 
     def _emit_sync(self, peer_id: str, payload: dict) -> None:
         """Emit from a non-loop thread, blocking until the send lands.

@@ -3,6 +3,23 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.50] - 2026-12-03
+
+### Fixed
+- **Closing one WebChat tab silently cut off a second tab with the same
+  peer id.** Two connections sharing a `peer_id` (two browser tabs, or
+  a reconnect that lands before the old socket's close is processed)
+  share one `_connections` entry, and the connection handler popped
+  that entry unconditionally on close — so the still-open tab stopped
+  receiving replies, typing indicators, and errors until it re-sent
+  `hello`. Reproduced against the old code with two real websocket
+  clients on one peer id: after the first closed, `send_text` to that
+  peer reached nothing. Unregistering is now identity-checked
+  (`_unregister` only drops the entry when it still points at the
+  closing socket, and the same guard covers a failed send), so the
+  surviving connection keeps working. Pinned by channel tests for
+  both the close and the failed-send shapes.
+
 ## [0.6.49] - 2026-12-02
 
 ### Fixed

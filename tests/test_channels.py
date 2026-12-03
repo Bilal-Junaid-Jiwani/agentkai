@@ -482,6 +482,53 @@ def test_webchat_handle_does_not_block_loop():
         thread.join(timeout=5)
 
 
+def test_webchat_first_socket_close_keeps_second_connection():
+    """Two tabs sharing one peer_id: closing the first must not cut off
+    the second. The handler used to pop the shared _connections entry
+    unconditionally, so a still-open tab stopped receiving replies (and
+    typing indicators) until it re-sent hello."""
+    from agentkai.channels.webchat import WebChatChannel
+
+    ch = WebChatChannel(port=18790)
+    ws_old, ws_new = object(), object()
+    ch._connections["peer1"] = ws_old
+    ch._typing.add("peer1")
+    # Second tab takes over the registration for the same peer.
+    ch._connections["peer1"] = ws_new
+    ch._unregister("peer1", ws_old)
+    assert ch._connections.get("peer1") is ws_new
+    assert "peer1" in ch._typing  # still mid-run on the live tab
+    # Closing the live tab really does unregister it.
+    ch._unregister("peer1", ws_new)
+    assert "peer1" not in ch._connections
+    assert "peer1" not in ch._typing
+
+
+async def test_webchat_failed_send_keeps_newer_connection():
+    """A failed send on a stale socket must not unregister the newer
+    connection that replaced it for the same peer_id."""
+    import asyncio
+    import json
+
+    from agentkai.channels.webchat import WebChatChannel
+
+    class FailingWS:
+        def __init__(self, channel):
+            self.channel = channel
+            self.replacement = object()
+
+        async def send(self, data):
+            # A reconnect lands mid-send, then this socket errors.
+            self.channel._connections["peer1"] = self.replacement
+            raise ConnectionResetError("stale socket")
+
+    ch = WebChatChannel(port=18790)
+    ws_old = FailingWS(ch)
+    ch._connections["peer1"] = ws_old
+    await ch._emit("peer1", {"type": "msg", "text": "hi"})
+    assert ch._connections.get("peer1") is ws_old.replacement
+
+
 def test_whatsapp_bridge_fake_sidecar():
     from agentkai.channels.whatsapp import WhatsAppBridge
 
