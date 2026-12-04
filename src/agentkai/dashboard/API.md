@@ -48,8 +48,8 @@ streamed live the moment the agent records the call, before the tool
 executes), `tool_result` (`{tool, ok, output}` — streamed live when the
 tool finishes), `approval` (`{tool, args, risk,
 decision, action_id}` — `decision` is `pending` while the approval card
-waits, then `allow`/`deny`), `run_finished` (`{status}` — `done` or
-`error`), `error` (`{message}` — honest failure, never a faked reply).
+waits, then `allow`/`deny`), `run_finished` (`{status}` — `done`, `error`, or `cancelled` when the
+run's task was cancelled mid-flight), `error` (`{message}` — honest failure, never a faked reply).
 
 Approval flow: when the permission gate decides `ask`, the run pauses and an
 `approval` event with `decision: "pending"` is streamed. The chat UI renders
@@ -65,7 +65,7 @@ to configure it — nothing is faked.
 |---|---|---|
 | GET | `/api/status` | `{ok, version, uptime_s, model_default, runs_active}` |
 | GET | `/api/models` | `{default, models: [{alias, resolved}], key_status: {provider: "set"\|"missing"}}` — model aliases, resolved LiteLLM strings, and BYOK key presence (never values) |
-| GET | `/api/runs` | `{runs: [{id, prompt, model, status, created_at, finished_at, agent_run_id?}]}` — newest first. `status`: `running`/`done`/`error` |
+| GET | `/api/runs` | `{runs: [{id, prompt, model, status, created_at, finished_at, agent_run_id?}]}` — newest first. `status`: `running`/`done`/`error`/`cancelled` |
 | GET | `/api/runs/{id}` | one run record, 404 if unknown |
 | GET | `/api/runs/{id}/events` | `{run_id, events: [...]}` — full replay, 404 if unknown |
 | POST | `/api/chat` | body `{prompt, model?}` → `{run_id}`. Starts a real agent run; stream it via SSE below. 400 on empty prompt |

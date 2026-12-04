@@ -352,6 +352,17 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
         # before the loop starts so tool calls stream as they execute.
         agent.on_event = on_agent_event
         result = await asyncio.to_thread(agent.run, prompt, None, on_text)
+    except asyncio.CancelledError:
+        # CancelledError is a BaseException, so the `except Exception`
+        # below never sees it: without this, a run cancelled mid-flight
+        # (server shutdown, task cleanup) stays "running" forever and
+        # its SSE stream pings forever — the issue #1 symptom via a
+        # different path. Close the run first, then re-raise so the
+        # task is still reported as cancelled.
+        store.append(run_id, "error", {"message": "run cancelled"})
+        store.append(run_id, "run_finished", {"status": "cancelled"})
+        store.finish(run_id, "cancelled")
+        raise
     except Exception as exc:  # noqa: BLE001 - chat must never die silently
         store.append(run_id, "error",
                      {"message": f"{type(exc).__name__}: {exc}"})

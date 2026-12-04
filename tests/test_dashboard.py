@@ -18,7 +18,7 @@ import pytest
 
 from agentkai.agent import Agent
 from agentkai.dashboard import DASHBOARD_PORT, run
-from agentkai.dashboard.server import create_app
+from agentkai.dashboard.server import _run_agent, create_app
 from agentkai.memory import Memory
 from agentkai.permissions import PermissionGate
 from agentkai.providers import LLMMessage
@@ -226,6 +226,51 @@ async def test_agent_raise_still_closes_event_stream():
                 if line.startswith("data: "):
                     seen.append(json.loads(line[6:])["type"])
         assert seen[-1] == "run_finished"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_still_closes_event_stream():
+    """A _run_agent task cancelled mid-run (server shutdown, task
+    cleanup) must still emit run_finished: CancelledError is a
+    BaseException, so the `except Exception` path never runs and the
+    run otherwise stays 'running' forever with its SSE stream pinging
+    until the browser disconnects — the issue #1 symptom via a
+    different path."""
+    started = threading.Event()
+    release = threading.Event()
+
+    class _BlockingAgent:
+        def run(self, prompt, _unused=None, on_text=None):
+            started.set()
+            release.wait(30)  # blocks until the test releases it
+
+    def _blocking_factory(model_alias, gate):
+        return _BlockingAgent()
+
+    app = create_app(TOKEN, agent_factory=_blocking_factory)
+    store = app.state.store
+    run_id = store.create_run("hello", "fake")
+    task = asyncio.create_task(
+        _run_agent(app, store, run_id, "hello", "fake"))
+    try:
+        deadline = time.time() + 10
+        while not started.is_set() and time.time() < deadline:
+            await asyncio.sleep(0.05)
+        assert started.is_set(), "agent never started"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        run = store.get_run(run_id)
+        assert run["status"] == "cancelled"
+        events = store.get_events(run_id)
+        types = [e["type"] for e in events]
+        assert "error" in types
+        assert types[-1] == "run_finished"
+        assert events[-1]["data"]["status"] == "cancelled"
+    finally:
+        # Let the abandoned worker thread finish so it does not hold
+        # interpreter shutdown at the end of the session.
+        release.set()
 
 
 @pytest.mark.asyncio

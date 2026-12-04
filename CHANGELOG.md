@@ -3,6 +3,25 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.51] - 2026-12-04
+
+### Fixed
+- **A dashboard chat run cancelled mid-flight stayed "running" forever.**
+  `_run_agent` is spawned with `asyncio.create_task`, and cancelling
+  that task (server shutdown, task cleanup) raises
+  `asyncio.CancelledError` — a `BaseException`, so the `except
+  Exception` path that appends `run_finished` never ran. The run kept
+  status `running` in the store and any connected SSE stream kept
+  pinging forever with no `run_finished` to close it — the issue #1
+  symptom via a different path. Reproduced against the old code by
+  cancelling a `_run_agent` task blocked inside `agent.run`: the run
+  stayed `running` with only `run_started` in its event list.
+  `_run_agent` now catches `CancelledError` separately, appends an
+  `error` event plus `run_finished` with status `cancelled`, marks
+  the run finished, and re-raises so the task is still reported as
+  cancelled. Pinned by a dashboard test that cancels a blocked run
+  and checks the run closes with `run_finished`/`cancelled` last.
+
 ## [0.6.50] - 2026-12-03
 
 ### Fixed
