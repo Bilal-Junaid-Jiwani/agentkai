@@ -3,6 +3,27 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.52] - 2026-12-05
+
+### Fixed
+- **A dashboard chat run with a malformed config.yaml stayed
+  "running" forever.** The provider-key precheck in `_run_agent`
+  ran before its `try` block, so a `ProviderConfig.load()` failure
+  — e.g. `providers:` written as a string instead of a mapping in
+  `~/.agentkai/config.yaml`, which raises `AttributeError` — escaped
+  `_run_agent` entirely: the run kept status `running` with only
+  `run_started` in its event list and its SSE stream kept pinging
+  forever with no `run_finished` to close it — the issue #1 symptom
+  via the precheck path. Reproduced against the old code by making
+  the config load raise: the run stayed `running` with only
+  `run_started`. The precheck now runs inside the `try`, so a config
+  load failure closes the run with an `error` event plus
+  `run_finished` with status `error`, and the honest
+  `AttributeError` message is shown in the chat UI instead of a
+  hang. Pinned by a dashboard test that fails the config load and
+  checks the run closes with `run_finished`/`error` last and the
+  SSE stream terminates.
+
 ## [0.6.51] - 2026-12-04
 
 ### Fixed

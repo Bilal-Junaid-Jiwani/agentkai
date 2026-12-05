@@ -229,6 +229,59 @@ async def test_agent_raise_still_closes_event_stream():
 
 
 @pytest.mark.asyncio
+async def test_config_load_failure_still_closes_event_stream():
+    """Issue #1, precheck path: ProviderConfig.load() raising (a
+    malformed config.yaml — e.g. `providers:` as a string — raises
+    AttributeError) used to escape _run_agent before its try block,
+    leaving the run "running" forever with only run_started and the
+    SSE stream pinging. The precheck now runs inside the try, so the
+    run closes with an error event + run_finished (error) instead."""
+    from unittest import mock
+
+    # default factory => provider-key precheck enabled; the factory is
+    # never reached because the config load fails first
+    app = create_app(TOKEN)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport,
+                                 base_url="http://127.0.0.1") as c:
+        with mock.patch(
+                "agentkai.dashboard.server.ProviderConfig.load",
+                side_effect=AttributeError(
+                    "'str' object has no attribute 'items'")):
+            run_id = (await c.post(f"/api/chat?token={TOKEN}",
+                                   json={"prompt": "boom"})).json()["run_id"]
+            # wait until the background run is marked error
+            status = None
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                run = (await c.get(
+                    f"/api/runs/{run_id}?token={TOKEN}")).json()
+                status = run["status"]
+                if status == "error":
+                    break
+                await asyncio.sleep(0.1)
+        assert status == "error"
+        # replay shows the error, then run_finished (error) last
+        replay = (await c.get(
+            f"/api/runs/{run_id}/events?token={TOKEN}")).json()["events"]
+        types = [e["type"] for e in replay]
+        assert "error" in types
+        assert types[-1] == "run_finished"
+        assert replay[-1]["data"]["status"] == "error"
+        assert "AttributeError" in replay[types.index("error")]["data"]["message"]
+        # the SSE stream terminates on run_finished instead of pinging
+        seen = []
+        async with c.stream(
+                "GET", f"/api/events?token={TOKEN}&run_id={run_id}",
+                timeout=30) as s:
+            assert s.status_code == 200
+            async for line in s.aiter_lines():
+                if line.startswith("data: "):
+                    seen.append(json.loads(line[6:])["type"])
+        assert seen[-1] == "run_finished"
+
+
+@pytest.mark.asyncio
 async def test_cancelled_run_still_closes_event_stream():
     """A _run_agent task cancelled mid-run (server shutdown, task
     cleanup) must still emit run_finished: CancelledError is a

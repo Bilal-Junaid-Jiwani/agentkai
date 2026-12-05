@@ -279,15 +279,6 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
     store.append(run_id, "run_started",
                  {"prompt": prompt, "model": resolved})
 
-    if check_keys:
-        config = ProviderConfig.load()
-        key_error = _check_provider_key(resolved, config)
-        if key_error:
-            store.append(run_id, "error", {"message": key_error})
-            store.append(run_id, "run_finished", {"status": "error"})
-            store.finish(run_id, "error")
-            return
-
     # -- permission gate: "ask" becomes an approval card in the chat UI --
     risk_by_tool: dict[str, str] = {}
 
@@ -346,6 +337,22 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
         emit("message_delta", {"role": "assistant", "text": delta})
 
     try:
+        # Provider-key precheck lives INSIDE the try on purpose: a
+        # ProviderConfig.load() failure (e.g. a malformed config.yaml —
+        # `providers:` as a string instead of a mapping raises
+        # AttributeError) used to escape _run_agent before this try,
+        # leaving the run "running" forever with its SSE stream pinging
+        # — the issue #1 symptom via the precheck path. Inside the try
+        # it closes the run with an error event + run_finished instead.
+        if check_keys:
+            config = ProviderConfig.load()
+            key_error = _check_provider_key(resolved, config)
+            if key_error:
+                store.append(run_id, "error", {"message": key_error})
+                store.append(run_id, "run_finished", {"status": "error"})
+                store.finish(run_id, "error")
+                return
+
         gate = PermissionGate(ask_callback=ask_via_dashboard)
         agent = agent_factory(model_alias, gate)
         # Factories return a real Agent; attach the live event bridge
