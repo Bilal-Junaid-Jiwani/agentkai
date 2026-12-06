@@ -187,7 +187,12 @@ class Memory:
             for lineno, line in enumerate(text.splitlines(), start=1):
                 low = line.lower()
                 count = sum(low.count(t) for t in terms)
-                if not count and not name_boost:
+                if not count:
+                    # A filename match boosts lines that actually contain
+                    # a term — it must not mint hits from thin air. The
+                    # old code let `name_boost` pass this gate, so every
+                    # line of e.g. SOUL.md became a hit for "soul" and
+                    # crowded real matches out of the top `limit`.
                     continue
                 score = float(count) + name_boost * 0.1
                 if rel in ("SOUL.md", "USER.md", "MEMORY.md"):

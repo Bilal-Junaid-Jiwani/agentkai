@@ -108,6 +108,22 @@ def test_search_multi_term(mem):
     assert hits and hits[0]["lineno"] == 1
 
 
+def test_search_filename_match_does_not_mint_hits(mem):
+    # A term matching a filename (SOUL.md ~ "soul") used to turn every
+    # line of that file into a hit, crowding real matches out of the
+    # top `limit`. Only lines that actually contain a term are hits;
+    # the filename boost still lifts the file's real matches.
+    (mem.root / "SOUL.md").write_text(
+        "# Soul\nline one\nline two\nline three\n")
+    (mem.root / "NOTES.md").write_text("soul appears here\n")
+    hits = mem.search("soul")
+    assert hits
+    assert all("soul" in h["line"].lower() for h in hits)
+    assert hits[0]["file"] == "SOUL.md"
+    assert hits[0]["lineno"] == 1
+    assert {h["file"] for h in hits} == {"SOUL.md", "NOTES.md"}
+
+
 def test_search_missing_root_is_empty(tmp_path):
     m = Memory(root=tmp_path / "fresh")
     assert m.search("anything") == []

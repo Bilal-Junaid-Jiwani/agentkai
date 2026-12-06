@@ -3,6 +3,24 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.53] - 2026-12-06
+
+### Fixed
+- **Memory search returned lines that don't contain the search term.**
+  `Memory.search` boosts hits from files whose *name* matches a term,
+  but the old gate (`if not count and not name_boost: continue`) let
+  the filename boost pass lines with zero term occurrences — so
+  searching `soul` returned every line of `SOUL.md` as a hit (8 of the
+  top 10 hits contained no match at all), crowding real matches out of
+  the top `limit`. Reproduced against the old code with a SOUL.md of
+  11 non-matching lines plus a NOTES.md line that really contains
+  "soul": the real NOTES.md hit ranked below 8 phantom SOUL.md lines.
+  Only lines that actually contain a search term are hits now; the
+  filename boost still lifts a matching file's real hits above plain
+  matches elsewhere. Pinned by a memory test that searches a term
+  matching a filename and asserts every returned line contains the
+  term while the filename-matching file's real hit still ranks first.
+
 ## [0.6.52] - 2026-12-05
 
 ### Fixed
