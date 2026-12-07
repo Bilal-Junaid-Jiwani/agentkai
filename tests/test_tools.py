@@ -2566,6 +2566,45 @@ def test_blocklist_interpreter_inline_code():
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_interpreter_recursive_delete_apis():
+    """The blocklist already stopped Python's shutil.rmtree and Ruby's
+    FileUtils.rmtree in inline code, but the equivalent recursive-delete
+    APIs of the other covered interpreters passed the scan: Node's
+    fs.rmSync / fs.rm / fs.rmdirSync (and fs.rmdir), Ruby's
+    FileUtils.rm_rf / rm_r / remove_entry_secure, and Perl's
+    File::Path::remove_tree — all the exact operation the blocklist
+    exists to stop, spelled in another language (verified against
+    ``_is_dangerous`` before the fix). Blocked cases use the
+    pure-function scan, since running them would delete the target.
+    Precision is preserved: benign one-liners stay allowed, including
+    identifiers that merely contain the substrings (``transformSync``)
+    and a mere mention of a name in a printed string.
+    """
+    from agentkai.tools import _is_dangerous
+    for cmd in ("node -e 'require(\"fs\").rmSync(\"/home/hatch\", {recursive:true})'",
+                "node -e 'require(\"fs\").rm(\"/home/hatch\", {recursive:true})'",
+                "node -e 'require(\"fs\").rmdirSync(\"/home/hatch\", {recursive:true})'",
+                "node -e 'require(\"fs\").rmdir(\"/home/hatch\", {recursive:true})'",
+                "node --eval 'require(\"fs\").rmSync(\"/home/hatch\")'",
+                "node -e 'require(\"fs\").rmSync(\"/\")'",
+                "node -e 'const {rmSync} = require(\"fs\"); rmSync(\"/tmp/x\")'",
+                "ruby -e 'FileUtils.rm_rf(\"/home/hatch\")'",
+                "ruby -e 'FileUtils.rm_r(\"/home/hatch\")'",
+                "ruby -e 'FileUtils.remove_entry_secure(\"/home/hatch\")'",
+                "ruby -e 'FileUtils.rm_rf(\"/\")'",
+                "perl -e 'use File::Path qw(remove_tree); remove_tree(\"/home/hatch\")'"):
+        assert _is_dangerous(cmd) is not None, cmd
+    for cmd in ("node -e 'console.log(1)'",
+                "node -e 'require(\"fs\").readFileSync(\"/etc/hostname\", \"utf8\")'",
+                "node -e 'require(\"fs\").mkdirSync(\"/tmp/x\")'",
+                "node -e 'transformSync(x)'",
+                "node -e 'console.log(\"rmSync\")'",
+                "node -e 'console.log(\"remove_tree\")'",
+                "ruby -e 'puts 1'",
+                "perl -e 'print 1'"):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_blocklist_pipes_into_shells_and_schedulers():
     """AK-03: a pipe into a shell executes whatever arrives, from
     any source — not just curl/wget downloads; a pipe into at or a

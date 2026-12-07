@@ -4017,7 +4017,19 @@ _CODE_PAYLOAD_PATTERNS = [
     (r"rmtree|os\.remove|os\.unlink|os\.rmdir|os\.system|os\.popen"
      r"|os\.exec|subprocess|shutil|child_process|execSync|spawnSync"
      r"|os\.execute|shell_exec|passthru\s*\(|system\s*\(|system\s+[\"']"
-     r"|popen\s*\(",
+     r"|popen\s*\("
+     # Recursive-delete APIs of the other covered interpreters, the
+     # equivalents of Python's shutil.rmtree / Ruby's FileUtils.rmtree
+     # that this list already blocks: Node's fs.rmSync / fs.rmdirSync /
+     # fs.rmdir / fs.rm (method call or destructured `rmSync(...)`),
+     # Ruby's FileUtils.rm_rf / rm_r / remove_entry_secure, and Perl's
+     # File::Path::remove_tree. Each entry is call-shaped (a `(` must
+     # follow, allowing whitespace), so a mere mention of the name —
+     # in a comment or a printed string — stays allowed, and word
+     # boundaries keep benign identifiers such as `formSync` allowed.
+     r"|\brmSync\s*\(|\brmdirSync\s*\(|\brmdir\s*\(|\brm\s*\("
+     r"|\brm_rf\s*\(|\brm_r\s*\(|\bremove_entry_secure\s*\("
+     r"|\bremove_tree\s*\(",
      "destructive call in inline code"),
     (r"/dev/(?:sd[a-z]+|hd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+"
      r"|mmcblk[0-9]+|dm-[0-9]+|loop[0-9]+|md[0-9]+|ram[0-9]+"

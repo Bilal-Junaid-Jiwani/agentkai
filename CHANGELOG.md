@@ -3,6 +3,33 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.54] - 2026-12-07
+
+### Fixed
+- **The exec blocklist let recursive home-deletes through Node, Ruby,
+  and Perl one-liners.** The inline-code vocabulary blocked Python's
+  `shutil.rmtree` and Ruby's `FileUtils.rmtree`, but the equivalent
+  recursive-delete APIs in the other covered interpreters were
+  missing — `node -e "require('fs').rmSync('/home/hatch',
+  {recursive:true})"`, `ruby -e 'FileUtils.rm_rf("/home/hatch")'`,
+  and `perl -e 'use File::Path qw(remove_tree);
+  remove_tree("/home/hatch")'` all passed `_is_dangerous` (verified
+  before the fix, pure-function verdict checks only — no payload was
+  ever executed). This is the exact operation the blocklist exists to
+  stop, so the vocabulary now also covers Node's `fs.rmSync` /
+  `fs.rm` / `fs.rmdirSync` / `fs.rmdir` (method call or destructured
+  `rmSync(...)`), Ruby's `FileUtils.rm_rf` / `rm_r` /
+  `remove_entry_secure`, and Perl's `File::Path::remove_tree`. Each
+  entry is call-shaped (a `(` must follow), so a mere mention of a
+  name in a comment or a printed string stays allowed, and word
+  boundaries keep benign identifiers such as `transformSync` allowed
+  — verified: `console.log`, `readFileSync`, `mkdirSync`, `puts`,
+  and `print` one-liners all still pass. The vocabulary stays
+  target-agnostic, like `shutil.rmtree` before it: any target is
+  blocked, not just `/` or home. Pinned by a new
+  `test_blocklist_interpreter_recursive_delete_apis` test in
+  `tests/test_tools.py`.
+
 ## [0.6.53] - 2026-12-06
 
 ### Fixed
