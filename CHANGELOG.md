@@ -3,6 +3,38 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.55] - 2026-12-08
+
+### Fixed
+- **The exec blocklist let recursive home-deletes through PowerShell
+  one-liners.** PowerShell was not a covered interpreter at all, so
+  `pwsh -Command "Remove-Item -Recurse -Force /home/hatch"` passed
+  `_is_dangerous` entirely (verified before the fix, pure-function
+  verdict checks only — no payload was ever executed) — the exact
+  operation the blocklist exists to stop, spelled in another
+  language. `pwsh` / `powershell` (including `powershell.exe` /
+  `pwsh.exe`) are covered interpreters now, with `-c` and `-Command`
+  as the code flags, and the inline-code vocabulary refuses the
+  recursive form of `Remove-Item` and its aliases (`ri` / `rm` /
+  `rmdir` / `rd` / `del` / `erase`), including the `-Rec`
+  abbreviation and any letter casing, since cmdlets and flags are
+  case-insensitive in PowerShell. Only the recursive form is refused
+  — a plain `Remove-Item` deletes one file, like the allowed
+  single-file `rm` — and the `-WhatIf` dry run stays allowed, as do
+  benign one-liners such as `Get-ChildItem -Recurse`. The flag
+  parser also learned PowerShell's single-dash long names, so
+  `-Command` is matched as a whole word (cluster parsing would
+  never have found its code flag) and value-taking options such as
+  `-ExecutionPolicy` / `-ConfigurationName` / `-WindowStyle` have
+  their values consumed instead of ending the search for the code
+  flag. Pinned by a new `test_blocklist_powershell_recursive_delete`
+  test in `tests/test_tools.py`. Known limitation, unchanged from
+  the other interpreters: a `|` *inside* the quoted `-Command`
+  string (`Get-ChildItem /home | Remove-Item -Recurse`) is still
+  missed, because the quote-blind tokenizer cannot tell it from a
+  real shell pipe — the direct, `;`-separated, and trailing-pipe
+  spellings are all refused.
+
 ## [0.6.54] - 2026-12-07
 
 ### Fixed

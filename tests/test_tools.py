@@ -2605,6 +2605,58 @@ def test_blocklist_interpreter_recursive_delete_apis():
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_powershell_recursive_delete():
+    """PowerShell was not a covered interpreter at all, so its
+    recursive-delete one-liner passed the scan: ``pwsh -Command
+    "Remove-Item -Recurse -Force /home"`` is the exact operation the
+    blocklist exists to stop, spelled in another language (verified
+    against ``_is_dangerous`` before the fix). Blocked cases use the
+    pure-function scan, since running them would delete the target.
+    Precision is preserved: a plain Remove-Item deletes one file
+    (like the allowed single-file rm), the -WhatIf dry run stays
+    allowed, Remove-ItemProperty (a different cmdlet) stays allowed,
+    and benign pwsh one-liners stay allowed. The recursive form is
+    refused target-agnostically, like shutil.rmtree before it.
+    """
+    from agentkai.tools import _is_dangerous
+    for cmd in ('pwsh -Command "Remove-Item -Recurse -Force /home/hatch"',
+                'pwsh -c "Remove-Item -Recurse -Force /"',
+                'pwsh -Command "Remove-Item /home -Recurse"',
+                'pwsh -Command "Remove-Item -Path /home -Recurse -Force"',
+                'pwsh -Command "Remove-Item -Recurse -Force $HOME"',
+                'pwsh -Command "Remove-Item -Recurse -Force /tmp/junk"',
+                'pwsh -Command "ri -Recurse -Force /home"',
+                'pwsh -Command "rm -Recurse -Force /home"',
+                'pwsh -Command "rmdir -Recurse -Force /home"',
+                'pwsh -Command "rd -Recurse -Force /home"',
+                'pwsh -Command "del -Recurse -Force /home"',
+                'pwsh -Command "erase -Recurse -Force /home"',
+                'pwsh -Command "Remove-Item -Rec /home"',
+                'pwsh -Command "remove-item -recurse -force /home"',
+                'pwsh -Command "REMOVE-ITEM -RECURSE -FORCE /home"',
+                'pwsh -Command "Remove-Item -Recurse -Force /home; Get-Date"',
+                'pwsh -ExecutionPolicy Bypass -Command "Remove-Item -Recurse -Force /home"',
+                'pwsh -ConfigurationName foo -Command "Remove-Item -Recurse -Force /home"',
+                'pwsh -WindowStyle Hidden -Command "Remove-Item -Recurse -Force /home"',
+                'pwsh -NoProfile -Command "Remove-Item -Recurse -Force /home"',
+                'powershell -Command "Remove-Item -Recurse -Force /home"',
+                'powershell.exe -Command "Remove-Item -Recurse -Force /home"',
+                'pwsh.exe -c "Remove-Item -Recurse -Force /home"',
+                'sudo pwsh -Command "Remove-Item -Recurse -Force /home"'):
+        assert _is_dangerous(cmd) is not None, cmd
+    for cmd in ('pwsh -Command "Remove-Item -Force /tmp/x"',
+                'pwsh -Command "Remove-Item /tmp/x"',
+                'pwsh -Command "Get-ChildItem /home"',
+                'pwsh -Command "Get-ChildItem -Recurse /home"',
+                'pwsh -Command "Remove-Item -Recurse -WhatIf /home"',
+                'pwsh -Command "Remove-Item -WhatIf -Recurse /home"',
+                'pwsh -Command "Remove-ItemProperty -Path /tmp/x -Name foo"',
+                'pwsh -Command "Get-Date"',
+                'pwsh -Command "Get-Date" | cat',
+                'python3 -c "del x"'):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_blocklist_pipes_into_shells_and_schedulers():
     """AK-03: a pipe into a shell executes whatever arrives, from
     any source — not just curl/wget downloads; a pipe into at or a

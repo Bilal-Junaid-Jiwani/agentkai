@@ -4029,7 +4029,22 @@ _CODE_PAYLOAD_PATTERNS = [
      # boundaries keep benign identifiers such as `formSync` allowed.
      r"|\brmSync\s*\(|\brmdirSync\s*\(|\brmdir\s*\(|\brm\s*\("
      r"|\brm_rf\s*\(|\brm_r\s*\(|\bremove_entry_secure\s*\("
-     r"|\bremove_tree\s*\(",
+     r"|\bremove_tree\s*\("
+     # PowerShell's Remove-Item is the recursive-delete API of the
+     # pwsh / powershell one-liner world, the equivalent of Python's
+     # shutil.rmtree / Ruby's FileUtils.rmtree that this list already
+     # blocks: `pwsh -Command "Remove-Item -Recurse -Force /home"`
+     # passed the scan entirely, because pwsh was not a covered
+     # interpreter at all (verified against ``_is_dangerous`` before
+     # this fix). Only the recursive form is refused — a plain
+     # Remove-Item deletes one file, like the allowed single-file
+     # rm — and the -WhatIf dry run stays allowed, as do the
+     # cmdlet's aliases (ri / rm / rmdir / rd / del / erase) in the
+     # same recursive form. Cmdlets and flags are case-insensitive
+     # in PowerShell, so the whole alternative is too; -Rec is the
+     # unambiguous abbreviation of -Recurse.
+     r"|(?i:\bRemove-Item\b(?![^;\n]*-WhatIf\b)[^;\n]*-Rec(?:urse)?\b"
+     r"|\b(?:ri|rm|rmdir|rd|del|erase)\b(?![^;\n]*-WhatIf\b)[^;\n]*-Rec(?:urse)?\b)",
      "destructive call in inline code"),
     (r"/dev/(?:sd[a-z]+|hd[a-z]+|vd[a-z]+|nvme[0-9]+n[0-9]+"
      r"|mmcblk[0-9]+|dm-[0-9]+|loop[0-9]+|md[0-9]+|ram[0-9]+"
@@ -4082,7 +4097,8 @@ def _args_until_pipe(tokens: list[str], start: int) -> list[str]:
 
 def _inline_code_payload(args: list[str], flag_chars: frozenset,
                          flag_longs: frozenset,
-                         value_shorts: frozenset) -> str | None:
+                         value_shorts: frozenset,
+                         value_longs: frozenset = frozenset()) -> str | None:
     """The code argument of a ``-c``/``-e``-style flag, or None.
 
     Mirrors the interpreters' own parsing: the flag may end a short
@@ -4095,6 +4111,16 @@ def _inline_code_payload(args: list[str], flag_chars: frozenset,
     words after the program (the program's own argv) are scanned
     along with it, which can only refuse text that is itself
     destructive.
+
+    PowerShell spells its flags as single-dash long names
+    (``-Command``, ``-ExecutionPolicy``), so those are matched as
+    whole words (case-insensitively, as PowerShell itself does)
+    before cluster parsing: cluster parsing ``-ExecutionPolicy``
+    would mistake the ``c`` inside it for the ``-c`` code flag and
+    ``-Command`` has no lowercase ``c`` at all, so neither spelling
+    reached the code before this fix. A value-taking long name
+    consumes the next word, so its value is never mistaken for a
+    script file ending the search.
     """
     j = 0
     while j < len(args):
@@ -4103,13 +4129,22 @@ def _inline_code_payload(args: list[str], flag_chars: frozenset,
             return None
         if arg.startswith("--"):
             name, eq, val = arg[2:].partition("=")
-            if name in flag_longs:
+            if name.lower() in flag_longs:
                 if eq:
                     return " ".join([val] + args[j + 1:])
                 return " ".join(args[j + 1:]) or None
+            if name.lower() in value_longs:
+                j += 1 if eq else 2
+                continue
             j += 1
             continue
         if arg.startswith("-") and arg != "-":
+            bare = arg[1:].lower()
+            if bare in flag_longs:
+                return " ".join(args[j + 1:]) or None
+            if bare in value_longs:
+                j += 2
+                continue
             k = 1
             consumed_next = False
             while k < len(arg):
@@ -4130,20 +4165,31 @@ def _inline_code_payload(args: list[str], flag_chars: frozenset,
 
 
 # basename -> (code-flag short chars, code-flag long names,
-#              value-taking short options before the code flag)
+#              value-taking short options before the code flag,
+#              value-taking long names before the code flag)
 _INTERPRETERS = (
     (re.compile(r"^python[0-9]*(\.[0-9]+)?$"),
-     frozenset("c"), frozenset(), frozenset("WX")),
+     frozenset("c"), frozenset(), frozenset("WX"), frozenset()),
     (re.compile(r"^perl[0-9.]*$"),
-     frozenset("eE"), frozenset(), frozenset("IMm")),
+     frozenset("eE"), frozenset(), frozenset("IMm"), frozenset()),
     (re.compile(r"^ruby[0-9.]*$"),
-     frozenset("e"), frozenset(), frozenset("Ir")),
+     frozenset("e"), frozenset(), frozenset("Ir"), frozenset()),
     (re.compile(r"^node(js)?$"),
-     frozenset("ep"), frozenset(("eval", "print")), frozenset("r")),
+     frozenset("ep"), frozenset(("eval", "print")), frozenset("r"),
+     frozenset()),
+    # PowerShell's code flag is ``-c`` / ``-Command`` (single-dash
+    # long, matched whole-word in _inline_code_payload); its
+    # value-taking long options are listed so their values are
+    # consumed instead of ending the search for the code flag.
+    (re.compile(r"^(pwsh|powershell)(\.exe)?$"),
+     frozenset("c"), frozenset(("command",)), frozenset(),
+     frozenset(("configurationname", "executionpolicy",
+                "workingdirectory", "windowstyle", "outputformat",
+                "inputformat"))),
     (re.compile(r"^php[0-9.]*$"),
-     frozenset("r"), frozenset(), frozenset("dc")),
+     frozenset("r"), frozenset(), frozenset("dc"), frozenset()),
     (re.compile(r"^lua(jit)?[0-9.]*$"),
-     frozenset("e"), frozenset(), frozenset("l")),
+     frozenset("e"), frozenset(), frozenset("l"), frozenset()),
 )
 
 
@@ -4151,8 +4197,9 @@ def _interpreter_reason(tokens: list[str], depth: int) -> str | None:
     """Interpreter one-liners and ``ssh`` remote commands.
 
     ``python3 -c``, ``perl -e``, ``ruby -e``, ``node -e``, ``php
-    -r``, ``lua -e``: the code argument is scanned by
-    ``_code_payload_reason``. ``awk`` programs are refused when they
+    -r``, ``lua -e``, ``pwsh -c`` / ``powershell -Command``: the code
+    argument is scanned by ``_code_payload_reason``. ``awk`` programs
+    are refused when they
     shell out via ``system(`` (the program is the first operand;
     ``-f`` file programs are out of scope, like other script files
     the scan does not read). ``ssh host 'cmd'`` runs ``cmd`` on
@@ -4187,12 +4234,12 @@ def _interpreter_reason(tokens: list[str], depth: int) -> str | None:
                 if reason:
                     return reason
             continue
-        for pattern, flag_chars, flag_longs, value_shorts in \
-                _INTERPRETERS:
+        for pattern, flag_chars, flag_longs, value_shorts, \
+                value_longs in _INTERPRETERS:
             if not pattern.match(name):
                 continue
             payload = _inline_code_payload(
-                args, flag_chars, flag_longs, value_shorts)
+                args, flag_chars, flag_longs, value_shorts, value_longs)
             if payload:
                 reason = _code_payload_reason(payload, depth)
                 if reason:
@@ -4458,6 +4505,7 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
     are resolved with ``realpath`` for the copy / wipe / ``dd`` /
     ``rm`` / ``find`` checks; interpreter one-liners (``python -c``,
     ``perl -e``, ``ruby -e``, ``node -e``, ``php -r``, ``lua -e``,
+    ``pwsh -c`` / ``powershell -Command``,
     ``awk`` programs using ``system(``) have their code argument
     scanned, and ``ssh`` remote commands are rescanned; any pipe
     into a shell, ``at`` or a crontab install is refused (not just
