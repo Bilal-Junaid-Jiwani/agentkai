@@ -2657,6 +2657,49 @@ def test_blocklist_powershell_recursive_delete():
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_quoted_pipe_in_inline_code():
+    """The quote-blind tokenizer split a ``|`` inside a quoted
+    ``-Command`` / ``-c`` string exactly like a real shell pipe, so
+    the interpreter payload ended at the first pipe token and the
+    code after it was never scanned: ``pwsh -Command
+    "Get-ChildItem | Remove-Item -Recurse -Force /home"`` passed
+    ``_is_dangerous`` entirely (verified before the fix) — the same
+    recursive home-delete 0.6.55 closed for the direct spelling,
+    hidden behind one pipe character. The tokenizer is quote-aware
+    now (see ``_tokenize_command``): a ``|`` / ``&&`` / ``||`` inside
+    the quoted code stays part of the payload, while a real shell
+    pipe still ends the argument list. Blocked cases use the
+    pure-function scan, since running them would delete the target.
+    Precision is preserved: a benign pipeline inside the quotes
+    stays allowed, the ``-WhatIf`` dry run stays allowed after a
+    quoted pipe too, a plain (non-recursive) Remove-Item after a
+    quoted pipe stays allowed, and a real pipe into a command that
+    merely mentions a destructive string (``| grep "rm -rf"``)
+    stays allowed — the fix tells the two pipes apart instead of
+    pricing everything past the first one.
+    """
+    from agentkai.tools import _is_dangerous
+    for cmd in ('pwsh -Command "Get-ChildItem | Remove-Item -Recurse -Force /home"',
+                'pwsh -Command "Get-ChildItem | Remove-Item -Recurse -Force /home | Out-Null"',
+                'pwsh -c "Get-Process | Remove-Item -Recurse -Force /home"',
+                'powershell -Command "Get-ChildItem | Remove-Item -Recurse -Force C:\\Users"',
+                'pwsh -Command "Get-ChildItem | rm -rf /home"',
+                'pwsh -Command "Get-ChildItem | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }"',
+                'pwsh -Command "Get-ChildItem && Remove-Item -Recurse -Force /home"',
+                'pwsh -Command "Get-ChildItem || Remove-Item -Recurse -Force /home"',
+                "python3 -c \"print('a|b'); import shutil; shutil.rmtree('/tmp/x')\"",
+                "node -e \"console.log('a|b'); require('fs').rmSync('/tmp/x', {recursive:true})\""):
+        assert _is_dangerous(cmd) is not None, cmd
+    for cmd in ('pwsh -Command "Get-ChildItem | Select-Object Name"',
+                'pwsh -Command "Get-ChildItem | Where-Object { $_.Length -gt 0 }"',
+                'pwsh -Command "Get-ChildItem | Remove-Item -Recurse -WhatIf /home | Out-Null"',
+                'pwsh -Command "Get-ChildItem | Remove-Item -Force /tmp/x"',
+                'pwsh -Command "Get-Date" | cat',
+                'python3 -c "print(1)" | grep "rm -rf"',
+                'echo "a|b" | grep x'):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_blocklist_pipes_into_shells_and_schedulers():
     """AK-03: a pipe into a shell executes whatever arrives, from
     any source — not just curl/wget downloads; a pipe into at or a

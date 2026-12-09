@@ -3,6 +3,37 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.56] - 2026-12-09
+
+### Fixed
+- **The exec blocklist still let recursive home-deletes through
+  interpreter one-liners when the delete hid behind a pipe inside
+  the quoted code.** 0.6.55 closed the direct PowerShell spelling but
+  honestly recorded the gap: `pwsh -Command "Get-ChildItem |
+  Remove-Item -Recurse -Force /home"` passed `_is_dangerous`
+  entirely (verified before the fix, pure-function verdict checks
+  only — no payload was ever executed). The cause was the
+  quote-blind tokenizer: it split operators after `shlex` had
+  already stripped the quotes, so a `|` inside the quoted
+  `-Command` string looked exactly like a real shell pipe and the
+  interpreter payload ended at the first pipe token. The tokenizer
+  is quote-aware now (`_tokenize_command`, built on `shlex` with
+  `punctuation_chars`): operators split only outside quotes, so a
+  quoted `|` / `&&` / `||` stays part of the payload while a real
+  shell pipe still ends the argument list — the same hole is closed
+  for every covered interpreter (`python -c`, `node -e`, and the
+  rest), not just PowerShell. Precision is preserved: benign
+  pipelines inside the quotes stay allowed, the `-WhatIf` dry run
+  stays allowed after a quoted pipe too, and a real pipe into a
+  command that merely mentions a destructive string (`python3 -c
+  "print(1)" | grep "rm -rf"`) stays allowed. Verified against all
+  3,156 command strings in the test suite: the only verdict changes
+  are the six previously-allowed destructive spellings, now
+  refused. Pinned by a new
+  `test_blocklist_quoted_pipe_in_inline_code` test in
+  `tests/test_tools.py`; `docs/tools.md` now lists the covered
+  spelling. No known limitation remains from the 0.6.55 note.
+
 ## [0.6.55] - 2026-12-08
 
 ### Fixed

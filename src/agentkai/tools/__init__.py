@@ -839,9 +839,10 @@ def _nested_reason(tokens: list[str], depth: int) -> str | None:
     The ``-c`` payload is found by ``_shell_c_payload``, which
     understands attached arguments, clusters and preceding options —
     not just a standalone ``-c`` word. The payload is rejoined up to
-    the next top-level separator, since operator splitting (see
-    ``_split_shell_operators``) may have broken a grouped payload such
-    as ``'(rm -rf /)'`` into several tokens.
+    the next top-level separator, since the lexer splits operators
+    glued to words (see ``_tokenize_command``), so an unquoted
+    grouped payload such as ``(rm -rf /)`` may arrive as several
+    tokens.
     """
     if depth >= 3:
         return None
@@ -1680,39 +1681,58 @@ def _tree_vanish_reason(tokens: list[str]) -> str | None:
     return None
 
 
-# Shell operators shlex never splits on (see _split_shell_operators).
-# Backtick is included: `` `rm -rf /` `` tokenizes with `` `rm`` and
-# ``/` `` as words, which neither the command nor the path checks
-# recognize, so backtick command substitution slipped past the scan
-# (verified against ``_is_dangerous`` before this fix). Splitting it
-# makes the substituted command an ordinary token sequence, and the
-# backtick is a separator too, so a following word is not mistaken
-# for the substituted command's argument.
-_SHELL_OPERATORS = re.compile(r"([;&|()`]+)")
+# Shell operators that must be their own tokens (see
+# _tokenize_command): ``; & | ( ) ` ``. Backtick is included: `` `rm
+# -rf /` `` tokenizes with `` `rm`` and ``/` `` as words, which neither
+# the command nor the path checks recognize, so backtick command
+# substitution slipped past the scan (verified against
+# ``_is_dangerous`` before this fix). Splitting it makes the
+# substituted command an ordinary token sequence, and the backtick is
+# a separator too, so a following word is not mistaken for the
+# substituted command's argument.
+_SHELL_OPERATORS = ";|&()`"
 
 
-def _split_shell_operators(tokens: list[str]) -> list[str]:
-    """Split shell operators glued to neighbouring words.
+def _tokenize_command(command: str) -> list[str] | None:
+    """Quote-aware tokenization of one command line.
 
-    ``shlex`` splits on whitespace only, so it never separates the
-    shell's own operators: ``rm -rf /; echo`` tokenizes with ``/;``
-    as one word, ``(rm -rf /)`` with ``(rm`` and ``/)``, and
+    ``shlex.split`` splits on whitespace only, so it never separates
+    the shell's own operators: ``rm -rf /; echo`` tokenizes with
+    ``/;`` as one word, ``(rm -rf /)`` with ``(rm`` and ``/)``, and
     ``echo hi;rm -rf /`` with ``hi;rm`` — none of which the command
     or path checks recognize, so all three slipped past the scan
-    (verified against ``_is_dangerous`` before this fix). The shell
-    itself splits on these operators whether or not whitespace
-    surrounds them, so the scan splits each token on runs of
-    ``; & | ( ) ` `` and keeps the operators as their own tokens, which
-    ``_args_until_separator`` already treats as command boundaries.
-    Quoted operators lose their quoting here (shlex already dropped
-    it), so a literal ``;`` inside a quoted guarded path is an
-    accepted imprecision — the same quote-blindness the path checks
-    already have.
+    (verified against ``_is_dangerous`` before this fix). The old
+    fix ran a second pass that split every token on those operators —
+    but ``shlex`` had already stripped the quotes, so an operator
+    *inside* a quoted string was split too: ``pwsh -Command
+    "Get-ChildItem | Remove-Item -Recurse -Force /home"`` lost
+    everything after the quoted ``|`` (the interpreter payload ends
+    at the first pipe token), so the recursive delete passed the
+    scan entirely (verified against ``_is_dangerous`` before this
+    fix). This lexer does both passes at once: ``shlex`` with
+    ``punctuation_chars`` splits the operators only outside quotes,
+    exactly as the shell does — a quoted ``|`` stays inside the code
+    argument it belongs to, while a real shell pipe still becomes
+    its own token and still ends an interpreter's argument list.
+    ``<`` / ``>`` are deliberately not punctuation here, so redirect
+    spellings keep the token shapes the checks already know (``2>``
+    stays one token, as before). Empty tokens (an empty quoted
+    string, ``""``) are dropped, as the old pass dropped them.
+    Returns None when the command cannot be tokenized even with
+    ``#`` treated as a comment (the ``rm -rf / # don't`` shape, where
+    the comment hides the quote shlex chokes on) — the caller fails
+    closed on that, never waves it through.
     """
-    out: list[str] = []
-    for tok in tokens:
-        out.extend(part for part in _SHELL_OPERATORS.split(tok) if part)
-    return out
+    for comments in ("", "#"):
+        lex = shlex.shlex(command, posix=True,
+                          punctuation_chars=_SHELL_OPERATORS)
+        lex.whitespace_split = True
+        lex.commenters = comments
+        try:
+            return [tok for tok in lex if tok]
+        except ValueError:
+            continue
+    return None
 
 
 # A raw disk / memory device as a write destination: the same write
@@ -4105,9 +4125,11 @@ def _inline_code_payload(args: list[str], flag_chars: frozenset,
     cluster (``-ec '…'``), carry its code attached (``-c'…'``), or
     take the next word; a first non-option word is a script file,
     not inline code, and ends the search. The payload is rejoined
-    from the operator-split fragments (``_split_shell_operators``
-    breaks ``os.system("…")`` into pieces at the parentheses and the
-    code's own semicolons), so the scan sees the whole program text;
+    from the argument tokens (an unquoted program still arrives
+    fragmented at its parentheses and semicolons — a quoted one
+    arrives whole, since the lexer no longer splits operators
+    inside quotes; see ``_tokenize_command``), so the scan sees the
+    whole program text;
     words after the program (the program's own argv) are scanned
     along with it, which can only refuse text that is itself
     destructive.
@@ -4600,9 +4622,8 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
                 return reason
     if _PIPE_TO_SHELL.search(command):
         return "download piped to a shell"
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
+    tokens = _tokenize_command(command)
+    if tokens is None:
         # Fail closed. The old code returned None here on the theory
         # that the shell would report the syntax error — but a `#`
         # comment makes the shell *ignore* the very text shlex chokes
@@ -4614,11 +4635,7 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
         # comments enabled prices the command the way the shell
         # does; a command that still cannot be tokenized goes to the
         # loose destructive-marker scan, never to a free pass.
-        try:
-            tokens = shlex.split(command, posix=True, comments=True)
-        except ValueError:
-            return _unparseable_reason(command)
-    tokens = _split_shell_operators(tokens)
+        return _unparseable_reason(command)
     # Spaces inside ${...} are part of the expansion, not word
     # separators: the shell reads ${HOME: -11} as one word (the whole
     # home dir), but shlex splits it into "${HOME:" and "-11}".
