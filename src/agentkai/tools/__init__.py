@@ -689,12 +689,100 @@ def _realpath_is_guarded(tok: str) -> bool:
 
 
 def _args_until_separator(tokens: list[str], start: int) -> list[str]:
-    """Tokens from *start* up to (not including) the next shell separator."""
+    """Tokens from *start* up to (not including) the next shell separator.
+
+    A backtick span is a command substitution: its output is one word
+    of the enclosing command, so the words inside the span are the
+    enclosing command's candidate operands — ``rm -rf `echo /home` ``
+    deletes /home exactly like the ``$(...)`` twin the scan already
+    blocks (verified against ``_is_dangerous`` before this fix), and
+    ``find `echo /home` -delete`` wipes by the same route. So when the
+    command being scanned sits OUTSIDE the span (an even number of
+    backticks precede *start*), the span's words are collected as its
+    arguments and collection continues past the closing backtick.
+
+    When the command sits INSIDE a substitution (an odd number precede
+    *start*), the closing backtick still ends its argument list, so a
+    word after the span is never mistaken for the substituted
+    command's argument: ``echo `rm -rf /tmp` /`` stays allowed — the
+    trailing ``/`` belongs to echo, not to rm. Operators inside an
+    open span do not end the enclosing command's list either (the
+    ``;`` in ``rm -rf `echo /home; echo x` `` separates the
+    substituted command's words, not the enclosing command's).
+    """
+    inside = tokens[:start].count("`") % 2 == 1
     out: list[str] = []
+    in_span = False
     for tok in tokens[start:]:
-        if tok in _SEPARATORS:
+        if tok == "`":
+            if inside:
+                break
+            in_span = not in_span
+            continue
+        if tok in _SEPARATORS and not in_span:
             break
         out.append(tok)
+    return out
+
+
+def _substitution_inner(tok: str) -> str | None:
+    """Inner command of a token that is one whole command substitution.
+
+    ``$(echo /home)`` / ``` `echo /home` ``` (arrived as a single token
+    because the substitution was quoted) yield ``"echo /home"``; anything
+    else yields None. ``$(...)`` needs its closing paren to be the last
+    character (``$(echo /home)/sub`` is a glued word, not a substitution
+    of the whole token) and parens must balance, so nested
+    ``$(echo $(pwd))`` resolves to the outer command.
+    """
+    if tok.startswith("$(") and len(tok) > 3:
+        depth = 0
+        for i, c in enumerate(tok):
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    return tok[2:i] if i == len(tok) - 1 else None
+        return None
+    if len(tok) >= 2 and tok.startswith("`") and tok.endswith("`"):
+        return tok[1:-1]
+    return None
+
+
+def _expand_command_substitutions(tokens: list[str]) -> list[str]:
+    """Replace a token that is one whole command substitution with the
+    tokenized words of the command inside it.
+
+    A quoted substitution is a single token (shlex strips the quotes),
+    so the operand checks never saw the words inside it: ``rm -rf
+    "$(echo /home)"`` and ``rm -rf "`echo /home`" `` both passed the
+    scan (verified against ``_is_dangerous`` before this fix) although
+    the shell hands rm the substitution's output — ``/home`` — as its
+    operand. Expanding the inner command prices those words as the
+    enclosing command's candidate operands, exactly as the unquoted
+    ``$(...)`` spelling already is. The expansion is deliberately
+    approximate for the quoted form: the shell keeps a quoted
+    substitution's output as ONE word, so ``rm -rf "$(echo -r /home)"``
+    would really delete a file named ``"-r /home"``, not /home — but
+    the scan cannot prove the output safe from the spelling alone, and
+    the unquoted twin genuinely deletes /home, so the spelling is
+    refused rather than waved through (the same fail-closed stance as
+    a bare unresolved variable target). A benign quoted substitution
+    (``echo "$(date)"``, ``rm -rf "$(echo /tmp/x)"``) expands to
+    unguarded words and stays allowed.
+    """
+    out: list[str] = []
+    for tok in tokens:
+        inner = _substitution_inner(tok)
+        if inner is None:
+            out.append(tok)
+            continue
+        words = _tokenize_command(inner)
+        if not words:
+            out.append(tok)
+            continue
+        out.extend(words)
     return out
 
 
@@ -4437,7 +4525,11 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
     (``/bin/rm`` counts as ``rm``), covers ``$HOME``/``~`` targets and
     ``$'...'`` ANSI-C-quoted spellings of them, splits shell operators
     glued to neighbouring words (``/;``, ``(rm``, ``hi;rm``, backtick
-    substitution), recurses into nested ``sh -c``/``eval`` payloads —
+    substitution), prices a command substitution's output as its
+    enclosing command's operand (``rm -rf `echo /home` ``,
+    ``rm -rf "$(echo /home)"``) — including the substituted command
+    itself, rescanned as its own command — recurses into nested
+    ``sh -c``/``eval`` payloads —
     including attached (``sh -c'...'``), clustered (``sh -ec '...'``)
     and option-preceded (``bash --norc -c '...'``) ``-c`` spellings —
     and catches ``find / -delete``, download-piped-to-shell one-liners,
@@ -4659,6 +4751,11 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
             merged.append(tok)
             i += 1
     tokens = merged
+    # A quoted command substitution arrives as one token, so expand it
+    # into the words of the command inside it before any verb check
+    # (see _expand_command_substitutions): the shell hands the
+    # enclosing command the substitution's output as an operand.
+    tokens = _expand_command_substitutions(tokens)
     # Price same-command assignments and default-value expansions
     # (``T=/; rm -rf $T``, ``rm -rf ${D:-/}``) before the verb checks:
     # the shell evaluates them first, so the scan does too.

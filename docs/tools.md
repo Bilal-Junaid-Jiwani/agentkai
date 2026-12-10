@@ -44,8 +44,10 @@ one-liners whose quoted code hides the delete behind a pipe
 (`pwsh -Command "Get-ChildItem | Remove-Item -Recurse ..."`),
 a guarded
 tree vanishing without `rm` (`rsync --delete` mirroring over it,
-`mv` of it, `tar --remove-files`, `zip -m`), and backtick
-command substitution (`` `rm -rf /` ``).
+`mv` of it, `tar --remove-files`, `zip -m`), backtick
+command substitution (`` `rm -rf /` ``), and a command substitution's
+output used as a destructive command's operand
+(``rm -rf `echo /home` ``, ``rm -rf "$(echo /home)"``).
 This
 is a blocklist, not a sandbox: it stops accidents and casual abuse, not a
 determined attacker. The command runs with your shell's full permissions

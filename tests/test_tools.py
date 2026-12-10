@@ -763,6 +763,46 @@ def test_exec_blocklist_nested_shell_and_backtick_spellings(reg):
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_substitution_output_as_operand(reg):
+    """A command substitution's output is its enclosing command's operand.
+
+    The shell hands ``rm`` the substitution's output as a word, so
+    ``rm -rf `echo /home` `` deletes /home exactly like the ``$(...)``
+    twin the scan already blocked — but the backtick ended the operand
+    scan, so the ``/home`` inside it was never priced (verified
+    against ``_is_dangerous`` before the fix). The same hole held for
+    a quoted substitution, which arrives as one token
+    (``rm -rf "$(echo /home)"``), and for ``find``'s search root.
+    Blocked cases go through exec (safe: exec blocks them); allowed
+    cases use the pure-function scan. Precision: the substituted
+    command is still scanned as its own command (``echo `rm -rf /` ``
+    stays blocked), a word after the span still belongs to the
+    enclosing command (``echo `rm -rf /tmp` /`` stays allowed), and
+    benign substitutions stay allowed.
+    """
+    for cmd in ("rm -rf `echo /home`",
+                "rm -rf `echo $HOME`",
+                "rm -rf /tmp `echo /home`",
+                'rm -rf "$(echo /home)"',
+                "rm -rf \"`echo /home`\"",
+                "rm -rf $(echo /home)",
+                "find `echo /home` -delete",
+                'find "$(echo /home)" -delete',
+                "mv `echo /home` /tmp"):
+        result = reg.get("exec").run(command=cmd)
+        assert isinstance(result, str), cmd
+        assert result.startswith("ERROR:") and "blocked" in result, cmd
+    from agentkai.tools import _is_dangerous
+    for cmd in ("rm -rf `echo /tmp/x`",
+                'rm -rf "$(echo /tmp/x)"',
+                "rm -rf \"`echo /tmp/x`\"",
+                "echo `date`",
+                "echo `rm -rf /tmp`",
+                "echo `rm -rf /tmp` /",
+                'echo "$(date)"'):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_exec_blocklist_bypasses(reg):
     """Spelling variants a reviewer used to slip past the old blocklist."""
     for cmd in ("/bin/rm -rf /",                    # rm by absolute path

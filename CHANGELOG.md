@@ -3,6 +3,44 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.57] - 2026-12-10
+
+### Fixed
+- **The exec blocklist let a recursive home-delete through when the
+  target arrived as a command substitution's output.** The shell hands
+  `rm` the substitution's output as a word, so `rm -rf \`echo /home\``
+  deletes /home exactly like the `$(...)` twin the scan already
+  blocked — but the backtick ended the operand scan, so the `/home`
+  inside it was never priced (verified before the fix, pure-function
+  verdict checks only — no payload was ever executed). The same hole
+  held for a quoted substitution, which arrives as one token
+  (`rm -rf "$(echo /home)"` / ``rm -rf "`echo /home`" ``), and for
+  `find`'s search root (`find \`echo /home\` -delete`). The operand
+  scan is backtick-depth-aware now: when the scanned command sits
+  outside the span, the span's words are collected as its candidate
+  operands and collection continues past the closing backtick; when
+  it sits inside, the closing backtick still ends its argument list.
+  Quoted substitutions are expanded into the words of the command
+  inside them before any verb check. Precision is preserved: the
+  substituted command is still scanned as its own command
+  (`echo \`rm -rf /\`` stays blocked), a word after the span still
+  belongs to the enclosing command (`echo \`rm -rf /tmp\` /` stays
+  allowed), and benign substitutions (`echo \`date\``,
+  `rm -rf \`echo /tmp/x\``) stay allowed. One deliberate
+  approximation, documented in the code: a quoted substitution's
+  output is really one word, so `rm -rf "$(echo -r /home)"` would
+  only delete a file named `"-r /home"` — but the scan cannot prove
+  the output safe from the spelling alone and the unquoted twin
+  genuinely deletes /home, so the spelling is refused rather than
+  waved through (the same fail-closed stance as a bare unresolved
+  variable target). Pinned by a new
+  `test_blocklist_substitution_output_as_operand` test in
+  `tests/test_tools.py`; `docs/tools.md` now lists the covered
+  spelling. Known limitation, unchanged: a dotfile glob
+  (`rm -rf ~/.*`, which reaches every dotfile in the home) and the
+  `git clean -fdx` / `shred -u` mass-delete spellings are still
+  missed — they need their own fixes.
+
 ## [0.6.56] - 2026-12-09
 
 ### Fixed
