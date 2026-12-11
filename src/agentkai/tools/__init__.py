@@ -467,6 +467,20 @@ def _is_broad_glob(seg: str) -> bool:
     """
     if seg.startswith("[!.]") or seg.startswith("[^.]"):
         seg = seg[4:]
+    if seg.startswith("."):
+        # The dotfile twin: ``.*`` / ``.?*`` / ``.[!.]*`` match every
+        # dot entry of a directory, so directly under a guarded dir
+        # they wipe its dotfiles — for a home, every config and
+        # credential directory it holds (``rm -rf ~/.*`` slipped past
+        # the old check, which only priced the non-dot broad set).
+        # A named dotfile (``.config``) or a narrower dot pattern
+        # (``.[a-z]*``) matches only a subset and stays allowed.
+        rest = seg[1:]
+        if rest.startswith("[!.]") or rest.startswith("[^.]"):
+            rest = rest[4:]
+        if not rest or any(c not in "*?" for c in rest):
+            return False
+        return "*" in rest and rest.count("?") <= 1
     if not seg or any(c not in "*?" for c in seg):
         return False
     return "*" in seg and seg.count("?") <= 1
@@ -847,6 +861,88 @@ def _find_reason(tokens: list[str]) -> str | None:
         if any(_is_root_or_home(p) or _realpath_is_guarded(p)
                for p in paths):
             return "find deleting from / or home directory"
+    return None
+
+
+def _mass_delete_reason(tokens: list[str]) -> str | None:
+    """Mass-delete verbs aimed at a guarded dir or its broad glob.
+
+    ``rm``/``find`` were priced against the guarded set, but the
+    other spellings that wipe a home in one command were not
+    (verified against ``_is_dangerous`` before this fix):
+
+    - ``shred -u /home/hatch/*`` overwrites and then removes every
+      top-level home file; even without ``-u`` the overwrite alone
+      destroys their contents. ``srm``/``wipe`` are the same verb
+      under other names. A single named file stays allowed
+      (``shred -u ~/secret.txt``, ``shred ./build.log``), as does a
+      glob under a named subdir (``shred ~/project/*``) — only a
+      guarded dir itself or a broad/dotfile glob directly under one
+      (``~/*``, ``~/.*``) counts, via ``_is_root_or_home``.
+    - ``git clean -fdx /home/hatch`` deletes every untracked file
+      under the named path, and ``git -C /home/hatch clean -fdx``
+      does the same with the home as the work tree. Only the forced
+      form counts (without ``-f``/``--force`` git refuses), the
+      ``-n``/``--dry-run`` form stays allowed, and a plain
+      ``git clean -fdx`` in a repo — or ``-C`` into a project —
+      stays allowed: no guarded path is named there.
+    """
+    for i, tok in enumerate(tokens):
+        name = _basename(tok)
+        args = _args_until_separator(tokens, i + 1)
+        if name in ("shred", "srm", "wipe"):
+            # shred's value options: -n/--iterations, -s/--size,
+            # --random-source; srm/wipe take none that name a path.
+            operands, _s, _l, _v = _split_tool_args(
+                args, frozenset("ns"),
+                frozenset({"iterations", "size", "random-source"}))
+            if any(_is_root_or_home(t) or _realpath_is_guarded(t)
+                   for t in operands):
+                return "mass delete of / or home directory"
+        elif name == "git":
+            # Walk git's global options to the subcommand, pricing
+            # -C / --work-tree: they pick the tree `clean` wipes
+            # when no pathspec is given.
+            work_tree = None
+            j = 0
+            while j < len(args):
+                arg = args[j]
+                if arg == "-C" and j + 1 < len(args):
+                    work_tree = args[j + 1]
+                    j += 2
+                elif arg.startswith("-C") and len(arg) > 2:
+                    work_tree = arg[2:]
+                    j += 1
+                elif arg == "--work-tree" and j + 1 < len(args):
+                    work_tree = args[j + 1]
+                    j += 2
+                elif arg.startswith("--work-tree="):
+                    work_tree = arg.split("=", 1)[1]
+                    j += 1
+                elif arg in ("-c", "--git-dir", "--namespace",
+                             "--exec-path") and j + 1 < len(args):
+                    j += 2
+                elif arg.startswith("-"):
+                    j += 1
+                else:
+                    break
+            if j >= len(args) or args[j] != "clean":
+                continue
+            operands, shorts, longs, _v = _split_tool_args(
+                args[j + 1:], frozenset("e"),
+                frozenset({"exclude"}))
+            if "n" in shorts or "dry-run" in longs:
+                continue
+            if "f" not in shorts and "force" not in longs:
+                continue
+            if any(_is_root_or_home(t) or _realpath_is_guarded(t)
+                   for t in operands):
+                return "git clean of / or home directory"
+            if work_tree and (_is_root_or_home(work_tree)
+                              or _realpath_is_guarded(work_tree)) and (
+                    not operands
+                    or any(t in (".", "./") for t in operands)):
+                return "git clean of / or home directory"
     return None
 
 
@@ -4532,7 +4628,10 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
     ``sh -c``/``eval`` payloads —
     including attached (``sh -c'...'``), clustered (``sh -ec '...'``)
     and option-preceded (``bash --norc -c '...'``) ``-c`` spellings —
-    and catches ``find / -delete``, download-piped-to-shell one-liners,
+    and catches ``find / -delete``, a dotfile glob under a guarded
+    dir (``rm -rf ~/.*``), mass-delete verbs over a home glob
+    (``shred -u ~/*``) and a forced ``git clean`` naming the home,
+    download-piped-to-shell one-liners,
     ``cp``/``mv``/``tee``/``install`` writes to a raw disk or memory
     device (and ``curl``/``wget``/``rsync``/``scp`` output targets),
     archive tools writing their output archive onto one (``tar -cf``,
@@ -4761,6 +4860,7 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
     # the shell evaluates them first, so the scan does too.
     tokens = _resolve_simple_assignments(tokens)
     return (_rm_reason(tokens) or _find_reason(tokens)
+            or _mass_delete_reason(tokens)
             or _chmod_reason(tokens) or _tree_permission_reason(tokens)
             or _tree_vanish_reason(tokens)
             or _raw_device_reason(tokens)

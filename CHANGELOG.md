@@ -3,6 +3,37 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.58] - 2026-12-11
+
+### Fixed
+- **The exec blocklist missed the three mass-delete spellings
+  0.6.57 recorded as known limitations.** A dotfile glob directly
+  under a guarded dir (`rm -rf ~/.*`, `$HOME/.*`, `/.*`,
+  `~/.[!.]*`) wipes every dotfile the home holds — every config
+  and credential directory — but the broad-glob check only priced
+  the non-dot set (`*`, `?*`, `[!.]*`), so it passed; `find ~/.*
+  -delete` rode the same hole. `shred -u <home>/*` overwrites and
+  removes every top-level home file (and destroys their contents
+  even without `-u`), but `shred`/`srm`/`wipe` were only priced
+  against raw devices, never against the guarded set. And
+  `git clean -fdx <home>` / `git -C <home> clean -fdx` delete
+  every untracked file in the home, but `git` was not a priced
+  verb at all (all verified against `_is_dangerous` before the
+  fix, pure-function verdict checks only — no payload was ever
+  executed). The broad-glob check now prices the dotfile twin
+  (`.*` / `.[!.]*` / `.[^.]*` / `.?*`) the same
+  way, and a new mass-delete check prices `shred`/`srm`/`wipe`
+  operands and a forced `git clean` (pathspec, or `-C`/
+  `--work-tree` naming the guarded tree) against the guarded set.
+  Precision is preserved: a named dotfile (`rm -rf ~/.config`), a
+  narrower dot pattern (`~/.[a-z]*`), shredding one named file
+  (`shred -u ~/secret.txt`) or a project glob (`~/project/*`), a
+  plain `git clean -fdx` in a repo, its `-n` dry run, and the
+  unforced form git itself refuses all stay allowed. Pinned by a
+  new `test_blocklist_dotfile_glob_and_mass_delete_verbs` test in
+  `tests/test_tools.py`; `docs/tools.md` now lists the covered
+  spellings. No known limitation remains from the 0.6.57 note.
+
 ## [0.6.57] - 2026-12-10
 
 ### Fixed

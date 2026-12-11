@@ -2896,6 +2896,48 @@ def test_blocklist_availability_spellings():
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_dotfile_glob_and_mass_delete_verbs():
+    """The three mass-delete spellings 0.6.57 recorded as missed:
+    a dotfile glob under a guarded dir, shred/srm/wipe over a home
+    glob, and a forced git clean naming the home. Pure-function
+    verdict checks only — no payload is ever executed."""
+    from pathlib import Path
+
+    from agentkai.tools import _is_dangerous
+
+    home = str(Path.home())
+    for cmd in ("rm -rf ~/.*",
+                "rm -rf $HOME/.*",
+                "rm -rf /.*",
+                "rm -rf ~/.[!.]*",
+                "rm -rf ~/.?*",
+                "find ~/.* -delete",
+                f"shred -u {home}/*",
+                f"shred {home}/*",
+                "shred -n 1 -u ~/.*",
+                "srm -r ~/.*",
+                "wipe -r ~/*",
+                f"git clean -fdx {home}",
+                f"git -C {home} clean -fdx",
+                "git -C ~ clean -fdx .",
+                f"git --work-tree={home} clean --force -dx",
+                "git clean -fdx -- ~/.*"):
+        assert _is_dangerous(cmd) is not None, cmd
+    for cmd in ("rm -rf ~/.config",
+                "rm -rf ~/.cache/*",
+                "rm -rf ~/.[a-z]*",
+                f"shred -u {home}/secret.txt",
+                "shred -u ./secret.txt",
+                "shred -u ~/project/*",
+                "git clean -fdx",
+                "git clean -fdx build/",
+                f"git clean -ndx {home}",
+                f"git clean -dx {home}",
+                "git -C ~/project clean -fdx",
+                "git status"):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_fetch_url_pins_the_validated_address(tmp_path, monkeypatch):
     """AK-13: the socket dials the address the SSRF guard validated
     — DNS gets no second, different answer at connect time. The
