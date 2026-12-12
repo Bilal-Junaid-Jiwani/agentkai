@@ -2938,6 +2938,67 @@ def test_blocklist_dotfile_glob_and_mass_delete_verbs():
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_herestring_feeding_a_program():
+    """A here-string is a program feed, not data, when the command
+    executes its stdin: ``bash <<< 'rm -rf /'`` runs the quoted
+    word like ``bash -c`` does, but the payload token was never
+    priced. Pure-function verdict checks only — no payload is
+    ever executed."""
+    from agentkai.tools import _is_dangerous
+
+    for cmd in ("bash <<< 'rm -rf /'",
+                "sh <<< 'rm -rf ~'",
+                "zsh <<< 'rm -rf /home'",
+                "bash -s <<< 'rm -rf /'",
+                "/bin/bash <<< 'rm -rf /'",
+                "sudo bash <<< 'rm -rf /'",
+                "env FOO=1 bash <<< 'rm -rf /'",
+                "timeout 5 bash <<< 'rm -rf /'",
+                "bash<<<'rm -rf /'",
+                'bash <<<"rm -rf /"',
+                "bash 0<<< 'rm -rf /'",
+                "bash <<< 'echo hi; rm -rf /'",
+                "source /dev/stdin <<< 'rm -rf /'",
+                ". /dev/stdin <<< 'rm -rf /'",
+                "python3 <<< 'import shutil; "
+                "shutil.rmtree(\"/home\")'",
+                "python3 -u <<< 'import shutil; "
+                "shutil.rmtree(\"/home\")'",
+                "node <<< 'require(\"fs\").rmSync(\"/home\","
+                "{recursive:true})'",
+                "ruby <<< 'require \"fileutils\"; "
+                "FileUtils.rm_rf(\"/home\")'",
+                "perl <<< 'use File::Path qw(remove_tree); "
+                "remove_tree(\"/home\")'",
+                "php <<< '<?php system(\"rm -rf /\");'",
+                "lua <<< 'os.execute(\"rm -rf /\")'",
+                "pwsh <<< 'Remove-Item -Recurse -Force /home'",
+                "pwsh -Command - <<< 'Remove-Item -Recurse "
+                "-Force /home'",
+                'bash <<< "$cmd"',
+                "x='rm -rf /'; bash <<< \"$x\""):
+        assert _is_dangerous(cmd) is not None, cmd
+    for cmd in ("bash <<< 'echo hi'",
+                "bash <<< 'rm -rf build/'",
+                "sh <<< 'ls -la'",
+                "cat <<< 'rm -rf /'",
+                "grep rm <<< 'rm -rf /'",
+                "echo bash <<< 'rm -rf /'",
+                "bash script.sh <<< 'rm -rf /'",
+                "python3 script.py <<< 'import shutil; "
+                "shutil.rmtree(\"/home\")'",
+                "node app.js <<< 'console.log(1)'",
+                "bash 2<<< 'rm -rf /'",
+                "python3 <<< 'print(1)'",
+                "node <<< 'console.log(1)'",
+                "pwsh <<< 'Remove-Item -Recurse -WhatIf /home'",
+                "source ./lib.sh <<< 'rm -rf /'",
+                "x='echo hi'; bash <<< \"$x\"",
+                "command -v bash <<< 'rm -rf /'",
+                'cat <<< "$cmd"'):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_fetch_url_pins_the_validated_address(tmp_path, monkeypatch):
     """AK-13: the socket dials the address the SSRF guard validated
     — DNS gets no second, different answer at connect time. The

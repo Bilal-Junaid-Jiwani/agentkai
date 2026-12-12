@@ -4577,6 +4577,223 @@ def _script_file_reason(tokens: list[str], depth: int) -> str | None:
     return None
 
 
+# Command words that run the next word as the real command, with
+# the options that consume a separate value word. Used to find the
+# executor a here-string feeds (``sudo bash <<< '...'``,
+# ``timeout 5 python3 <<< '...'``) without mistaking an argument
+# for it (``echo bash <<< '...'`` feeds echo, not bash).
+_HERESTRING_WRAPPERS = {
+    "sudo": frozenset(("-u", "-g", "-h", "-p", "-C", "-T", "-D", "-R")),
+    "doas": frozenset(("-u", "-C")),
+    "env": frozenset(("-u", "-C", "-S", "--unset", "--chdir",
+                      "--split-string")),
+    "command": frozenset(),
+    "exec": frozenset(("-a",)),
+    "nohup": frozenset(),
+    "setsid": frozenset(),
+    "nice": frozenset(("-n", "--adjustment")),
+    "stdbuf": frozenset(("-i", "-o", "-e", "--input", "--output",
+                         "--error")),
+    "timeout": frozenset(("-k", "-s", "--kill-after", "--signal")),
+    "ionice": frozenset(("-c", "-n", "-p", "-u", "-P")),
+    "chrt": frozenset(),
+    "taskset": frozenset(),
+    "busybox": frozenset(),
+    "toybox": frozenset(),
+}
+
+_STDIN_PATHS = frozenset(("/dev/stdin", "/dev/fd/0",
+                          "/proc/self/fd/0",
+                          "/proc/thread-self/fd/0"))
+
+
+def _herestring_executor(words: list[str]) -> list[str]:
+    """The command words a here-string feeds, wrappers stripped.
+
+    Leading assignments and wrapper commands (``sudo``, ``env``,
+    ``timeout 5``, ``nice -n 5`` …) are peeled off so the first
+    remaining word is the program whose stdin the here-string
+    becomes; an empty list means there is no such program (or
+    ``command -v`` only prints a path and runs nothing).
+    """
+    words = list(words)
+    while words and words[0] in ("{", "!", "time"):
+        words = words[1:]
+    while words:
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if not words:
+            return []
+        name = _basename(words[0])
+        if name not in _HERESTRING_WRAPPERS:
+            return words
+        if name == "command" and any(w in ("-v", "-V")
+                                     for w in words[1:]):
+            return []
+        value_opts = _HERESTRING_WRAPPERS[name]
+        words = words[1:]
+        while words:
+            word = words[0]
+            if word == "--":
+                words = words[1:]
+                break
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+                words = words[1:]
+                continue
+            if word.startswith("-") and word != "-":
+                words = words[2:] if word in value_opts else words[1:]
+                continue
+            break
+        # One positional belongs to the wrapper itself: timeout's
+        # duration, taskset's CPU mask, chrt's priority.
+        if words and ((name == "timeout"
+                       and re.match(r"^[0-9.]+[smhd]?$", words[0]))
+                      or (name == "taskset"
+                          and re.match(r"^[0-9a-fA-Fx,]+$", words[0]))
+                      or (name == "chrt" and words[0].isdigit())):
+            words = words[1:]
+    return words
+
+
+def _without_redirects(words: list[str]) -> list[str]:
+    """*words* minus redirect operators and their targets."""
+    out: list[str] = []
+    j = 0
+    while j < len(words):
+        word = words[j]
+        if re.match(r"^\d*[<>]+$", word):
+            j += 2
+            continue
+        if re.match(r"^\d*[<>]", word):
+            j += 1
+            continue
+        out.append(word)
+        j += 1
+    return out
+
+
+def _herestring_reason(tokens: list[str], depth: int) -> str | None:
+    """A here-string feeding a program that executes its stdin.
+
+    ``bash <<< 'rm -rf /'`` runs the quoted word exactly like
+    ``bash -c 'rm -rf /'`` — but the payload arrived as one quoted
+    token no verb check ever priced, so it passed the scan
+    entirely (verified against ``_is_dangerous`` before this fix,
+    pure-function verdict checks only — no payload was ever
+    executed). The same hole held for every shell spelling
+    (``sh`` / ``zsh`` / ``bash -s``, glued ``bash<<<'...'`` and
+    ``bash <<<"..."``, ``0<<<``, wrapper-prefixed ``sudo bash
+    <<< '...'``), for ``source /dev/stdin <<< '...'``, and for
+    the covered interpreters reading their program from stdin
+    (``python3 <<< 'import shutil; shutil.rmtree("/home")'``,
+    ``node`` / ``ruby`` / ``perl`` / ``php`` / ``lua`` / ``pwsh``
+    alike). The payload is priced with the same scan its ``-c`` /
+    ``-e`` twin gets, so a benign here-string (``bash <<< 'echo
+    hi'``, ``bash <<< 'rm -rf build/'``) stays allowed, as does
+    one that is merely data: a filter's stdin (``cat <<< 'rm -rf
+    /'``), a script file's stdin (``bash script.sh <<< '...'``),
+    an interpreter script's stdin (``python3 script.py <<<
+    '...'``), and a non-stdin fd
+    (``bash 2<<< '...'``). A payload that is one bare unresolved
+    variable (``bash <<< "$cmd"``) cannot be priced from its
+    spelling and is refused, the same fail-closed stance as a
+    bare unresolved ``rm`` target; a same-command assignment is
+    resolved before this check, so ``x='echo hi'; bash <<< "$x"``
+    stays allowed.
+    """
+    if depth >= 3:
+        return None
+    segments: list[list[str]] = [[]]
+    for tok in tokens:
+        if tok in _SEPARATORS or tok in ("(", ")"):
+            segments.append([])
+        else:
+            segments[-1].append(tok)
+    for segment in segments:
+        for idx, tok in enumerate(segment):
+            match = re.match(r"^([^\s'\"]*?)<<<(.*)$", tok, re.DOTALL)
+            if not match:
+                continue
+            prefix, glued = match.group(1), match.group(2)
+            if prefix.isdigit() and prefix != "0":
+                continue  # 2<<< feeds stderr, not the program
+            words = segment[:idx]
+            if prefix and not prefix.isdigit():
+                words = words + [prefix]
+            payload = " ".join(([glued] if glued else [])
+                               + segment[idx + 1:])
+            if not payload:
+                continue
+            words = _herestring_executor(_without_redirects(words))
+            if not words:
+                continue
+            name = _basename(words[0])
+            args = words[1:]
+            if payload.strip() and re.match(
+                    r"^\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)$",
+                    payload.strip()):
+                if name in _SHELLS or words[0] in ("source", ".") \
+                        or any(p.match(name)
+                               for p, *_ in _INTERPRETERS):
+                    return "program read from an unresolved variable"
+                continue
+            if name in _SHELLS:
+                kind, _val = _shell_invocation_kind(words, 1)
+                if kind in ("c", "file"):
+                    continue
+                reason = _is_dangerous(payload, depth + 1)
+                if reason:
+                    return reason
+                continue
+            if words[0] in ("source", "."):
+                operands = [a for a in args if not a.startswith("-")]
+                if operands and _normalize_path_spelling(
+                        operands[0].strip("\"'")) in _STDIN_PATHS:
+                    reason = _is_dangerous(payload, depth + 1)
+                    if reason:
+                        return reason
+                continue
+            for pattern, flag_chars, flag_longs, value_shorts, \
+                    value_longs in _INTERPRETERS:
+                if not pattern.match(name):
+                    continue
+                inline = _inline_code_payload(
+                    args, flag_chars, flag_longs, value_shorts,
+                    value_longs)
+                # ``pwsh -Command -`` reads its command from stdin,
+                # so the here-string is the program; any other
+                # inline code makes it mere data.
+                if inline is not None and inline.strip() != "-":
+                    break
+                operand = None
+                j = 0
+                while j < len(args):
+                    arg = args[j]
+                    if arg == "--":
+                        operand = args[j + 1] if j + 1 < len(args) \
+                            else None
+                        break
+                    if arg.startswith("-") and arg != "-":
+                        bare = arg[1:].lower()
+                        if bare in value_longs:
+                            j += 2
+                            continue
+                        if len(arg) > 2 and arg[-1] in value_shorts:
+                            j += 2
+                            continue
+                        j += 1
+                        continue
+                    operand = arg
+                    break
+                if operand is not None and operand != "-":
+                    break
+                reason = _code_payload_reason(payload, depth)
+                if reason:
+                    return reason
+                break
+    return None
+
+
 # A command shlex cannot tokenize at all is not thereby safe: the
 # raw patterns above have already run, and this last-resort scan
 # covers the token-stage families with loose spellings, so an
@@ -4631,6 +4848,8 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
     and catches ``find / -delete``, a dotfile glob under a guarded
     dir (``rm -rf ~/.*``), mass-delete verbs over a home glob
     (``shred -u ~/*``) and a forced ``git clean`` naming the home,
+    a here-string feeding a shell or interpreter its program
+    (``bash <<< 'rm -rf /'``, ``python3 <<< '...'``),
     download-piped-to-shell one-liners,
     ``cp``/``mv``/``tee``/``install`` writes to a raw disk or memory
     device (and ``curl``/``wget``/``rsync``/``scp`` output targets),
@@ -4876,6 +5095,7 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
             or _xargs_reason(tokens)
             or _interpreter_reason(tokens, _depth)
             or _script_file_reason(tokens, _depth)
+            or _herestring_reason(tokens, _depth)
             or _nested_reason(tokens, _depth))
 
 

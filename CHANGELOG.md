@@ -3,6 +3,43 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.59] - 2026-12-12
+
+### Fixed
+- **The exec blocklist let a destructive program through when it
+  arrived as a here-string.** `bash <<< 'rm -rf /'` runs the
+  quoted word exactly like `bash -c 'rm -rf /'`, but the payload
+  arrived as one quoted token no verb check ever priced, so it
+  passed `_is_dangerous` entirely (verified before the fix,
+  pure-function verdict checks only — no payload was ever
+  executed). The same hole held for every shell spelling (`sh` /
+  `zsh` / `bash -s`, glued `bash<<<'...'` and `bash <<<"..."`,
+  `0<<<`, wrapper-prefixed `sudo bash <<< '...'` /
+  `timeout 5 bash <<< '...'`), for `source /dev/stdin <<<
+  '...'`, and for the covered interpreters reading their program
+  from stdin (`python3 <<< 'import shutil;
+  shutil.rmtree("/home")'`, and the `node` / `ruby` / `perl` /
+  `php` / `lua` / `pwsh` twins, including `pwsh -Command -`).
+  The payload is now priced with the same scan its `-c` / `-e`
+  twin gets. Precision is preserved: a benign here-string
+  (`bash <<< 'echo hi'`, `bash <<< 'rm -rf build/'`), one that
+  is merely data (a filter's stdin, `cat <<< 'rm -rf /'`; a
+  script file's stdin, `bash script.sh <<< '...'`; an
+  interpreter script's stdin, `python3 script.py <<< '...'`), a
+  non-stdin fd (`bash 2<<< '...'`), and a same-command assignment
+  resolved before the check (`x='echo hi'; bash <<< "$x"`) all
+  stay allowed, while a bare unresolved variable payload
+  (`bash <<< "$cmd"`) is refused fail-closed, like a bare
+  unresolved `rm` target. Pinned by a new
+  `test_blocklist_herestring_feeding_a_program` test in
+  `tests/test_tools.py`; `docs/tools.md` now lists the covered
+  spelling. Known limitations, unchanged: an interpreter
+  heredoc (`python3 <<EOF ... EOF`), a process-substitution
+  program feed (`source <(echo '...')`), and a here-string
+  payload produced by a command substitution whose output the
+  scan cannot see (`bash <<< "$(cat script.sh)"`) are still
+  missed — they need their own fixes.
+
 ## [0.6.58] - 2026-12-11
 
 ### Fixed

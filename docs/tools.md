@@ -49,8 +49,10 @@ command substitution (`` `rm -rf /` ``), and a command substitution's
 output used as a destructive command's operand
 (``rm -rf `echo /home` ``, ``rm -rf "$(echo /home)"``), a dotfile
 glob under a guarded dir (`rm -rf ~/.*`), mass-delete verbs over
-a home glob (`shred -u ~/*`), and a forced `git clean` naming
-the home (`git clean -fdx ~`, `git -C ~ clean -fdx`).
+a home glob (`shred -u ~/*`), a forced `git clean` naming
+the home (`git clean -fdx ~`, `git -C ~ clean -fdx`), and a
+here-string feeding a shell or interpreter its program
+(`bash <<< 'rm -rf /'`, `python3 <<< '...'`).
 This
 is a blocklist, not a sandbox: it stops accidents and casual abuse, not a
 determined attacker. The command runs with your shell's full permissions
