@@ -13,7 +13,10 @@ Safety model (see research/ARCHITECTURE.md section 3):
   this package must not import it.
 - ``gate`` returning "deny" raises :class:`PermissionDenied`;
   "ask" raises :class:`ApprovalRequired` (a subclass) so the caller can
-  surface an approval card instead of silently failing.
+  surface an approval card instead of silently failing. Only an
+  explicit "allow" runs the tool: any other return value (a typo'd
+  decision, ``None``, ``True``) raises :class:`PermissionDenied` —
+  the gate fails closed, never open.
 - tools never raise on bad input: failures are returned as strings starting
   with ``"ERROR:"`` so the agent loop can self-correct. Permission decisions
   are the one exception and always raise.
@@ -113,7 +116,17 @@ class Tool:
                     f"Permission gate requires approval for {self.name} "
                     f"with args {kwargs!r}"
                 )
-            # Any other return value (including "allow") proceeds.
+            if decision != GATE_ALLOW:
+                # Fail closed: only an explicit "allow" runs the tool.
+                # Any other return value — a typo'd policy decision
+                # ("Deny"), None, True — used to fall through and run
+                # the tool, turning a misconfigured lockdown into no
+                # gate at all.
+                raise PermissionDenied(
+                    f"Permission gate returned unrecognized decision "
+                    f"{decision!r} for {self.name} with args {kwargs!r}; "
+                    f"refusing to run (fail closed)"
+                )
         try:
             return self.func(**kwargs)
         except (PermissionDenied, ApprovalRequired):

@@ -87,7 +87,12 @@ PermissionGate(policy={
 ```
 
 Tool-specific entries beat risk-level entries, which beat the built-in
-defaults. Scheduled (unattended) jobs run with low/medium auto-allowed and
+defaults. The gate fails closed: an invalid policy entry (a typo'd
+decision like `"Deny"`, a bare `"exec"` key, an unknown risk level) is
+rejected with `ValueError` when the gate is constructed, and a gate
+callable returning anything other than `"allow"`/`"ask"`/`"deny"` is
+treated as a denial — a misconfigured lockdown can never silently
+become no gate at all. Scheduled (unattended) jobs run with low/medium auto-allowed and
 high **denied** — a cron job can never prompt you, and can never run a
 high-risk tool. Pass `agentkai run -y` only when you consciously accept
 auto-approval.

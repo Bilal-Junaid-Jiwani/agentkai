@@ -47,6 +47,9 @@ DEFAULT_RISK_POLICY: dict[str, Decision] = {
     "high": "ask",
 }
 
+_VALID_DECISIONS = frozenset({"allow", "ask", "deny"})
+_VALID_RISKS = frozenset(DEFAULT_RISK_POLICY)
+
 
 @dataclass
 class Action:
@@ -135,6 +138,27 @@ class PermissionGate:
                  ask_callback: Callable[[Action], bool] | None = None,
                  audit_path: str | Path | None = None):
         self.policy = dict(policy or {})
+        # Validate eagerly: a typo'd policy ("tool:exec": "Deny", a bare
+        # "exec" key, "risk:extreme") used to be silently ignored or —
+        # worse — flow through decide()/as_gate_fn() as an unrecognized
+        # decision that Tool.run treated as permission to proceed, so a
+        # lockdown the user thought they had configured did not exist.
+        # Fail at construction, naming every bad entry, instead.
+        bad = []
+        for key, value in self.policy.items():
+            if key.startswith("tool:"):
+                key_ok = bool(key[len("tool:"):].strip())
+            elif key.startswith("risk:"):
+                key_ok = key[len("risk:"):] in _VALID_RISKS
+            else:
+                key_ok = False
+            if not key_ok or value not in _VALID_DECISIONS:
+                bad.append(f"{key!r}: {value!r}")
+        if bad:
+            raise ValueError(
+                "invalid permission policy entries (keys must be "
+                "'tool:<name>' or 'risk:low|medium|high', values "
+                "'allow'|'ask'|'deny'): " + ", ".join(sorted(bad)))
         self.ask_callback = ask_callback or cli_ask
         self.audit_path = Path(audit_path).expanduser() if audit_path else None
         if self.audit_path:
@@ -159,6 +183,11 @@ class PermissionGate:
         decision ("allow" or "deny")."""
         decision = self.decide(action)
         approved: bool | None = None
+        if decision not in _VALID_DECISIONS:
+            # Policy mutated after construction into an unrecognized
+            # decision: fail closed, never hand the caller a value
+            # outside the documented "allow"/"deny" contract.
+            decision = "deny"
         if decision == "ask":
             try:
                 approved = bool(self.ask_callback(action))

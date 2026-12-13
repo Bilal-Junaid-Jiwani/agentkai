@@ -204,6 +204,53 @@ def test_gate_as_adapter_for_tool_run(tmp_path):
         registry.get("exec").run(_gate=gate2.as_gate_fn(), command="ls")
 
 
+def test_gate_fails_closed_on_unrecognized_decision(tmp_path):
+    """Only an explicit "allow" may run a tool through Tool.run.
+
+    Regression: any gate return value other than "deny"/"ask" used to
+    fall through and execute — so a typo'd lockdown policy
+    ({"tool:exec": "Deny"}) or a gate returning None/True silently ran
+    the very tool it was meant to block.
+    """
+    from agentkai.tools import PermissionDenied
+    spy: dict = {}
+    registry = make_registry(spy)
+    for decision in ("Deny", "denyy", "blocked", "", None, True, 1):
+        with pytest.raises(PermissionDenied):
+            registry.get("exec").run(
+                _gate=lambda a, d=decision: d, command="ls")
+    assert "exec" not in spy  # tool never ran
+    # The documented decisions keep their exact behavior.
+    out = registry.get("exec").run(_gate=lambda a: "allow", command="ls")
+    assert out == {"exit_code": 0, "output": "ok"}
+    assert spy["exec"] == ["ls"]
+
+
+@pytest.mark.parametrize("policy", [
+    {"tool:exec": "Deny"},        # typo'd decision
+    {"tool:exec": "denyy"},
+    {"risk:high": "blocked"},
+    {"exec": "deny"},             # bare key, missing tool:/risk: prefix
+    {"risk:extreme": "deny"},     # unknown risk level
+    {"tool:": "deny"},            # empty tool name
+    {"tool:exec": None},
+])
+def test_gate_rejects_invalid_policy_at_construction(policy):
+    """A misconfigured policy must fail loudly at startup, not silently
+    become no gate at all."""
+    with pytest.raises(ValueError, match="invalid permission policy"):
+        PermissionGate(policy=policy)
+
+
+def test_gate_check_fails_closed_if_policy_mutated(tmp_path):
+    """check() only ever returns "allow"/"deny", even if the policy dict
+    is mutated into an unrecognized decision after construction."""
+    gate = PermissionGate(policy={"tool:exec": "deny"})
+    gate.policy["tool:exec"] = "Deny"
+    assert gate.check(Action(tool="exec", risk="high")) == "deny"
+    assert gate.audit_log()[-1]["decision"] == "deny"
+
+
 def test_audit_log_is_bounded(tmp_path):
     """The in-memory audit list must not grow with every decision forever.
 

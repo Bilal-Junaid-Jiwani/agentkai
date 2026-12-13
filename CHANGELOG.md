@@ -3,6 +3,34 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.60] - 2026-12-13
+
+### Fixed
+- **The permission gate failed open on an unrecognized decision.**
+  `Tool.run(_gate=...)` only stopped for exactly `"deny"` or
+  `"ask"` — every other gate return value fell through and executed
+  the tool, so a typo'd lockdown policy (`{"tool:exec": "Deny"}` or
+  `"denyy"`, via `PermissionGate.as_gate_fn()`) or a custom gate
+  returning `None`/`True`/`"blocked"` silently ran the very tool it
+  was meant to block (verified before the fix). A policy with a bare
+  `"exec"` key or an unknown `"risk:extreme"` level was likewise
+  silently ignored, and `PermissionGate.check()` could hand back a
+  decision outside its documented `"allow"`/`"deny"` contract. The
+  gate now fails closed end to end: `Tool.run` runs the tool only on
+  an explicit `"allow"` and raises `PermissionDenied` for any
+  unrecognized decision; `PermissionGate` validates its policy at
+  construction (keys `tool:<name>` / `risk:low|medium|high`, values
+  `allow`/`ask`/`deny`) and raises `ValueError` naming every bad
+  entry, so a misconfiguration fails loudly at startup instead of
+  becoming no gate at all; and `check()` denies if the policy was
+  mutated into an unrecognized decision after construction. The
+  documented decisions keep their exact behavior. Pinned by
+  `test_gate_fails_closed_on_unrecognized_decision`,
+  `test_gate_rejects_invalid_policy_at_construction`, and
+  `test_gate_check_fails_closed_if_policy_mutated` in
+  `tests/test_core.py`; `docs/tools.md` now states the fail-closed
+  contract.
+
 ## [0.6.59] - 2026-12-12
 
 ### Fixed
