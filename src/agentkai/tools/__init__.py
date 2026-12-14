@@ -4685,6 +4685,69 @@ def _without_redirects(words: list[str]) -> list[str]:
     return out
 
 
+def _stdin_program_reason(words: list[str], payload: str,
+                          depth: int) -> str | None:
+    """Price *payload* when *words* executes its stdin as a program.
+
+    *words* is the executor command with wrappers already stripped
+    (see ``_herestring_executor``). A shell with no ``-c`` code and
+    no script file, ``source`` / ``.`` naming a stdin path, and a
+    covered interpreter with no inline code and no script operand
+    (``pwsh -Command -`` included) all run whatever arrives on
+    stdin, so the payload gets the same scan its ``-c`` / ``-e``
+    twin gets. Anything else — a filter, a script file's stdin, an
+    interpreter that already has its program — makes the payload
+    mere data and stays allowed.
+    """
+    name = _basename(words[0])
+    args = words[1:]
+    if name in _SHELLS:
+        kind, _val = _shell_invocation_kind(words, 1)
+        if kind in ("c", "file"):
+            return None
+        return _is_dangerous(payload, depth + 1)
+    if words[0] in ("source", "."):
+        operands = [a for a in args if not a.startswith("-")]
+        if operands and _normalize_path_spelling(
+                operands[0].strip("\"'")) in _STDIN_PATHS:
+            return _is_dangerous(payload, depth + 1)
+        return None
+    for pattern, flag_chars, flag_longs, value_shorts, \
+            value_longs in _INTERPRETERS:
+        if not pattern.match(name):
+            continue
+        inline = _inline_code_payload(
+            args, flag_chars, flag_longs, value_shorts, value_longs)
+        # ``pwsh -Command -`` reads its command from stdin, so the
+        # payload is the program; any other inline code makes it
+        # mere data.
+        if inline is not None and inline.strip() != "-":
+            return None
+        operand = None
+        j = 0
+        while j < len(args):
+            arg = args[j]
+            if arg == "--":
+                operand = args[j + 1] if j + 1 < len(args) else None
+                break
+            if arg.startswith("-") and arg != "-":
+                bare = arg[1:].lower()
+                if bare in value_longs:
+                    j += 2
+                    continue
+                if len(arg) > 2 and arg[-1] in value_shorts:
+                    j += 2
+                    continue
+                j += 1
+                continue
+            operand = arg
+            break
+        if operand is not None and operand != "-":
+            return None
+        return _code_payload_reason(payload, depth)
+    return None
+
+
 def _herestring_reason(tokens: list[str], depth: int) -> str | None:
     """A here-string feeding a program that executes its stdin.
 
@@ -4750,60 +4813,90 @@ def _herestring_reason(tokens: list[str], depth: int) -> str | None:
                                for p, *_ in _INTERPRETERS):
                     return "program read from an unresolved variable"
                 continue
-            if name in _SHELLS:
-                kind, _val = _shell_invocation_kind(words, 1)
-                if kind in ("c", "file"):
-                    continue
-                reason = _is_dangerous(payload, depth + 1)
-                if reason:
-                    return reason
+            reason = _stdin_program_reason(words, payload, depth)
+            if reason:
+                return reason
+    return None
+
+
+_HEREDOC_OPERATOR = re.compile(
+    r"(?:(?<![<\w])(\d+)|(?<!<))<<(?![<])(-)?[ \t]*"
+    r"(?:\\|(['\"]))?([A-Za-z_][A-Za-z0-9_.-]*)(?(3)\3)")
+
+
+def _heredoc_reason(command: str, depth: int) -> str | None:
+    """A heredoc feeding a program that executes its stdin.
+
+    ``python3 <<EOF ... EOF`` runs the body exactly like
+    ``python3 -c '...'``, but the body lines were only ever priced
+    as shell words, so an interpreter body (``import shutil;
+    shutil.rmtree("/home")``, the ``node`` / ``ruby`` / ``perl`` /
+    ``php`` twins, wrapper-prefixed ``sudo python3 <<EOF`` /
+    ``timeout 5 python3 <<EOF``, glued ``python3<<EOF``, quoted
+    ``<<'PY'`` and tab-stripping ``<<-EOF`` spellings) passed the
+    scan entirely (verified against ``_is_dangerous`` before this
+    fix, pure-function verdict checks only — no payload was ever
+    executed). Each heredoc body is now priced with the same scan
+    its here-string twin gets (see ``_stdin_program_reason``), so a
+    benign body (``python3 <<EOF`` printing a greeting) stays
+    allowed, as does one that is merely data: a filter's stdin
+    (``cat <<EOF``), a script file's stdin (``python3 script.py
+    <<EOF``), and a non-stdin fd (``python3 2<<EOF``). Several
+    heredocs on one line consume their bodies in order, and lines
+    inside a body are never mistaken for new operators.
+    """
+    if depth >= 3 or "<<" not in command:
+        return None
+    lines = command.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        matches = list(_HEREDOC_OPERATOR.finditer(line))
+        if not matches:
+            i += 1
+            continue
+        cursor = i + 1
+        for match in matches:
+            fd, strip_tabs, _quote, delimiter = match.groups()
+            body: list[str] = []
+            while cursor < len(lines):
+                candidate = lines[cursor].rstrip("\r")
+                if strip_tabs:
+                    candidate = candidate.lstrip("\t")
+                cursor += 1
+                if candidate == delimiter:
+                    break
+                body.append(lines[cursor - 1])
+            if fd not in (None, "0"):
+                continue  # 2<<EOF feeds stderr, not the program
+            # The executor is the command segment before the
+            # operator, with any earlier heredoc operator on the
+            # same line blanked so its delimiter is not mistaken
+            # for a script operand.
+            prefix = list(line[:match.start()])
+            for earlier in matches:
+                if earlier.start() >= match.start():
+                    break
+                for k in range(earlier.start(),
+                               min(earlier.end(), len(prefix))):
+                    prefix[k] = " "
+            tokens = _tokenize_command("".join(prefix))
+            if tokens is None:
                 continue
-            if words[0] in ("source", "."):
-                operands = [a for a in args if not a.startswith("-")]
-                if operands and _normalize_path_spelling(
-                        operands[0].strip("\"'")) in _STDIN_PATHS:
-                    reason = _is_dangerous(payload, depth + 1)
-                    if reason:
-                        return reason
+            segment: list[str] = []
+            for tok in tokens:
+                if tok in _SEPARATORS or tok in ("(", ")"):
+                    segment = []
+                else:
+                    segment.append(tok)
+            words = _herestring_executor(_without_redirects(segment))
+            if not words:
                 continue
-            for pattern, flag_chars, flag_longs, value_shorts, \
-                    value_longs in _INTERPRETERS:
-                if not pattern.match(name):
-                    continue
-                inline = _inline_code_payload(
-                    args, flag_chars, flag_longs, value_shorts,
-                    value_longs)
-                # ``pwsh -Command -`` reads its command from stdin,
-                # so the here-string is the program; any other
-                # inline code makes it mere data.
-                if inline is not None and inline.strip() != "-":
-                    break
-                operand = None
-                j = 0
-                while j < len(args):
-                    arg = args[j]
-                    if arg == "--":
-                        operand = args[j + 1] if j + 1 < len(args) \
-                            else None
-                        break
-                    if arg.startswith("-") and arg != "-":
-                        bare = arg[1:].lower()
-                        if bare in value_longs:
-                            j += 2
-                            continue
-                        if len(arg) > 2 and arg[-1] in value_shorts:
-                            j += 2
-                            continue
-                        j += 1
-                        continue
-                    operand = arg
-                    break
-                if operand is not None and operand != "-":
-                    break
-                reason = _code_payload_reason(payload, depth)
-                if reason:
-                    return reason
-                break
+            reason = _stdin_program_reason(
+                words, "\n".join(body), depth)
+            if reason:
+                return reason
+        i = cursor
     return None
 
 
@@ -4861,8 +4954,9 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
     and catches ``find / -delete``, a dotfile glob under a guarded
     dir (``rm -rf ~/.*``), mass-delete verbs over a home glob
     (``shred -u ~/*``) and a forced ``git clean`` naming the home,
-    a here-string feeding a shell or interpreter its program
-    (``bash <<< 'rm -rf /'``, ``python3 <<< '...'``),
+    a here-string or heredoc feeding a shell or interpreter its
+    program (``bash <<< 'rm -rf /'``, ``python3 <<< '...'``,
+    ``python3 <<EOF ... EOF``),
     download-piped-to-shell one-liners,
     ``cp``/``mv``/``tee``/``install`` writes to a raw disk or memory
     device (and ``curl``/``wget``/``rsync``/``scp`` output targets),
@@ -5045,6 +5139,9 @@ def _is_dangerous(command: str, _depth: int = 0) -> str | None:
                 return reason
     if _PIPE_TO_SHELL.search(command):
         return "download piped to a shell"
+    reason = _heredoc_reason(command, _depth)
+    if reason:
+        return reason
     tokens = _tokenize_command(command)
     if tokens is None:
         # Fail closed. The old code returned None here on the theory

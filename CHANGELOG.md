@@ -3,6 +3,36 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.61] - 2026-12-14
+
+### Fixed
+- **The exec blocklist let a destructive program through when it
+  arrived as an interpreter heredoc.** `python3 <<EOF ... EOF`
+  runs the body exactly like `python3 -c '...'`, but the body
+  lines were only ever priced as shell words, so a body such as
+  `import shutil; shutil.rmtree("/home")` passed `_is_dangerous`
+  entirely (verified before the fix, pure-function verdict checks
+  only — no payload was ever executed). The same hole held for
+  the `node` / `ruby` / `perl` / `php` / `lua` twins, quoted
+  (`<<'PY'`) and tab-stripping (`<<-EOF`) delimiters, glued
+  (`python3<<EOF`) and `0<<EOF` spellings, and wrapper-prefixed
+  forms (`sudo python3 <<EOF`, `timeout 5 python3 <<EOF`).
+  Each heredoc body is now priced with the same scan its
+  here-string twin gets — the executor classification is shared
+  (`_stdin_program_reason`) — and several heredocs on one line
+  consume their bodies in order. Precision is preserved: a
+  benign body (`python3 <<EOF` printing a greeting), one that is
+  merely data (a filter's stdin, `cat <<EOF`; a script file's
+  stdin, `python3 script.py <<EOF`), and a non-stdin fd
+  (`python3 2<<EOF`) all stay allowed. Pinned by a new
+  `test_blocklist_heredoc_feeding_a_program` test in
+  `tests/test_tools.py`; `docs/tools.md` now lists the covered
+  spelling. Known limitations, unchanged: a process-substitution
+  program feed (`source <(echo '...')`) and a here-string payload
+  produced by a command substitution whose output the scan cannot
+  see (`bash <<< "$(cat script.sh)"`) are still missed — they
+  need their own fixes.
+
 ## [0.6.60] - 2026-12-13
 
 ### Fixed

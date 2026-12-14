@@ -2999,6 +2999,70 @@ def test_blocklist_herestring_feeding_a_program():
         assert _is_dangerous(cmd) is None, cmd
 
 
+def test_blocklist_heredoc_feeding_a_program():
+    """A heredoc is a program feed, not data, when the command
+    executes its stdin: ``python3 <<EOF ... EOF`` runs the body
+    like ``python3 -c`` does, but the body lines were only priced
+    as shell words, so an interpreter body passed entirely.
+    Pure-function verdict checks only — no payload is ever
+    executed."""
+    from agentkai.tools import _is_dangerous
+
+    for cmd in ("python3 <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "python3 <<'PY'\nimport shutil\n"
+                "shutil.rmtree('/home')\nPY",
+                'python3 <<"PY"\nimport shutil; '
+                'shutil.rmtree("/home")\nPY',
+                "python3<<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "python3 <<-EOF\n\timport shutil; "
+                "shutil.rmtree('/home')\n\tEOF",
+                "python3 0<<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "sudo python3 <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "timeout 5 python3 <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "env FOO=1 python3 <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "python3 - <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "python3 -u <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "node <<EOF\nrequire('fs').rmSync('/', "
+                "{recursive:true})\nEOF",
+                "ruby <<EOF\nrequire 'fileutils'; "
+                "FileUtils.rm_rf('/')\nEOF",
+                "perl <<EOF\nuse File::Path qw(remove_tree); "
+                "remove_tree('/home');\nEOF",
+                "php <<EOF\n<?php shell_exec('rm -rf /');\nEOF",
+                "lua <<EOF\nos.execute('rm -rf /')\nEOF",
+                "echo hi; python3 <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "cat <<A; python3 <<B\nhello\nA\n"
+                "import shutil; shutil.rmtree('/home')\nB",
+                "bash <<EOF\nrm -rf /\nEOF",
+                "source /dev/stdin <<EOF\nrm -rf /\nEOF"):
+        assert _is_dangerous(cmd) is not None, cmd
+    for cmd in ("python3 <<EOF\nprint('hi')\nEOF",
+                "node <<EOF\nconsole.log(1)\nEOF",
+                "cat <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "python3 script.py <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "node app.js <<EOF\nconsole.log(1)\nEOF",
+                "python3 2<<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "bash <<EOF\necho hi\nEOF",
+                "bash script.sh <<EOF\necho hi\nEOF",
+                "source ./lib.sh <<EOF\necho hi\nEOF",
+                "echo python3 <<EOF\nimport shutil; "
+                "shutil.rmtree('/home')\nEOF",
+                "grep -r x . <<EOF\npattern\nEOF"):
+        assert _is_dangerous(cmd) is None, cmd
+
+
 def test_fetch_url_pins_the_validated_address(tmp_path, monkeypatch):
     """AK-13: the socket dials the address the SSRF guard validated
     — DNS gets no second, different answer at connect time. The

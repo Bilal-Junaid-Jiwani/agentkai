@@ -22,7 +22,7 @@ from .subagents import (
     scoped_registry,
 )
 
-__version__ = "0.6.60"
+__version__ = "0.6.61"
 
 __all__ = [
     "Agent",

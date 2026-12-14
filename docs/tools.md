@@ -51,8 +51,9 @@ output used as a destructive command's operand
 glob under a guarded dir (`rm -rf ~/.*`), mass-delete verbs over
 a home glob (`shred -u ~/*`), a forced `git clean` naming
 the home (`git clean -fdx ~`, `git -C ~ clean -fdx`), and a
-here-string feeding a shell or interpreter its program
-(`bash <<< 'rm -rf /'`, `python3 <<< '...'`).
+here-string or heredoc feeding a shell or interpreter its
+program (`bash <<< 'rm -rf /'`, `python3 <<< '...'`,
+`python3 <<EOF ... EOF`).
 This
 is a blocklist, not a sandbox: it stops accidents and casual abuse, not a
 determined attacker. The command runs with your shell's full permissions
