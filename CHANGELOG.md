@@ -3,6 +3,33 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.62] - 2026-12-15
+
+### Fixed
+- **`validate_widget` accepted payloads no widget builder would
+  produce, and the `render_widget` tool emitted them as-is.** The tool
+  receives raw JSON from the model — it never passes through
+  `create_options` / `create_form` / `create_card` / `create_map` — but
+  validation only checked the protocol version, the type, and that the
+  required keys were present. An options widget with an empty question
+  and no options (or duplicate option ids, or `options` as a string), a
+  form with an unknown field type or a select with no options, a card
+  with a numeric body or a `neon` action style, and a map pin at
+  latitude 999 (or `"north"`) all validated and were handed to channels
+  and the dashboard to render (verified before the fix).
+  `validate_widget` now enforces the same invariants as the builders —
+  non-empty text fields, non-empty option/field lists with unique ids,
+  known field types and action styles, finite in-range coordinates,
+  zoom 1..20, and an exact integer protocol version (`True` no longer
+  passes as v1) — while still returning valid payloads unchanged, so
+  builder output is unaffected. Two builder edges are fixed alongside:
+  `create_card` now rejects duplicate action ids (options and form
+  fields already did), and `create_map` raises `WidgetError` — not a
+  bare `ValueError`/`TypeError` — for a non-integer zoom, and rejects
+  boolean coordinates. Pinned by
+  `test_validate_rejects_payloads_no_builder_would_produce` and
+  `test_card_and_map_builder_edge_cases` in `tests/test_widgets.py`.
+
 ## [0.6.61] - 2026-12-14
 
 ### Fixed
