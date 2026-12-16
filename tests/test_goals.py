@@ -75,6 +75,48 @@ def test_tracked_items(store):
         store.track_close(999)
 
 
+def test_terminal_goals_and_items_stay_closed(store):
+    # update_goal enforces create_goal's non-empty-title invariant
+    g = store.create_goal("Ship v1")
+    with pytest.raises(GoalError):
+        store.update_goal(g.id, title="   ")
+    assert store.update_goal(g.id, title="  Ship v2  ").title == "Ship v2"
+
+    # a second close cannot flip the recorded outcome
+    store.close_goal(g.id, "completed", "shipped")
+    with pytest.raises(GoalError):
+        store.close_goal(g.id, "abandoned")
+    assert store.get_goal(g.id).status == "completed"
+    # nor can a break un-close it
+    with pytest.raises(GoalError):
+        store.start_break(g.id)
+    assert store.get_goal(g.id).status == "completed"
+
+    # closing while on break ends the break: end_break afterwards
+    # raises instead of resurrecting the goal to "active"
+    g2 = store.create_goal("Side project")
+    store.start_break(g2.id, "busy week")
+    store.close_goal(g2.id, "abandoned")
+    with pytest.raises(GoalError):
+        store.end_break(g2.id)
+    assert store.get_goal(g2.id).status == "abandoned"
+
+    # a tracked item's evidence survives a duplicate close attempt
+    t = store.track_open("Parcel", "delivery")
+    store.track_close(t.id, "delivered, signed by neighbour")
+    with pytest.raises(GoalError):
+        store.track_close(t.id)
+    assert store.get_tracked(t.id).evidence == \
+        "delivered, signed by neighbour"
+
+    # SQLite LIMIT -1 means "unlimited": reject non-positive limits
+    store.log_activity(g.id, "note", "post-close note")
+    with pytest.raises(GoalError):
+        store.recent_activity(g.id, limit=-1)
+    with pytest.raises(GoalError):
+        store.recent_activity(g.id, limit=0)
+
+
 def test_briefing_prompt_builder(store):
     g = store.create_goal("Write book")
     store.log_activity(g.id, "progress", "chapter 1 draft done")

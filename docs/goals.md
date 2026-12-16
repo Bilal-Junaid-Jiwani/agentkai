@@ -32,6 +32,12 @@ Goal statuses: `active`, `paused`, `completed`, `abandoned`. Activity
 kinds: `progress`, `setback`, `note`. Tracked-item kinds: `reservation`,
 `delivery`, `reminder`, `commitment`, `other`.
 
+`completed` and `abandoned` are terminal: a closed goal cannot be
+closed again with a different outcome or put on a break, closing a
+goal ends any open break, and a closed tracked item cannot be closed
+again (its recorded evidence is preserved). Duplicate closes raise an
+error instead of silently rewriting the outcome.
+
 ## The daily briefing
 
 ```bash

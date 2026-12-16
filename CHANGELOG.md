@@ -3,6 +3,32 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.63] - 2026-12-16
+
+### Fixed
+- **Closed goals and tracked items did not stay closed.** The goals
+  store enforced its invariants only on creation, so the lifecycle
+  paths could silently undo a recorded outcome (all verified before
+  the fix): closing an already-completed goal as `abandoned` flipped
+  its status; starting a break on a completed goal flipped it to
+  `paused`; closing a goal while a break was open left the break
+  open, so a later `end_break` resurrected it to `active`; a second
+  `track_close` overwrote the recorded evidence (a retry with no
+  evidence erased it); and `update_goal(title="   ")` stored a blank
+  title that `create_goal` would have rejected. Terminal goals now
+  reject a second close and a break, closing ends any open break in
+  the same transaction, `end_break` only resumes a `paused` goal (so
+  pre-fix databases with an open break on a closed goal are not
+  resurrected either), duplicate tracked-item closes raise
+  `GoalError` preserving the evidence, and `update_goal` strips and
+  validates the title like `create_goal`. Explicitly reopening via
+  `update_goal(status="active")` remains the one deliberate way back.
+  Alongside, `recent_activity(limit=-1)` no longer returns the whole
+  history — SQLite treats `LIMIT -1` as unlimited — non-positive
+  limits raise `GoalError`. Pinned by
+  `test_terminal_goals_and_items_stay_closed` in `tests/test_goals.py`;
+  `docs/goals.md` now states the terminal-state rule.
+
 ## [0.6.62] - 2026-12-15
 
 ### Fixed

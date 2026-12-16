@@ -25,6 +25,10 @@ from .tools import Tool
 DEFAULT_DB = Path("~/.agentkai/goals.db").expanduser()
 
 GOAL_STATUSES = ("active", "paused", "completed", "abandoned")
+# Terminal statuses: a closed goal stays closed through the close/break
+# paths (explicitly reopening via update_goal(status="active") is the
+# one deliberate way back).
+TERMINAL_GOAL_STATUSES = ("completed", "abandoned")
 TRACK_KINDS = ("reservation", "delivery", "reminder", "commitment", "other")
 TRACK_STATUSES = ("open", "closed")
 
@@ -193,12 +197,27 @@ class GoalStore:
             raise GoalError(f"no goal with id {goal_id}")
         if status is not None and status not in GOAL_STATUSES:
             raise GoalError(f"unknown status {status!r}")
+        if title is not None:
+            # Same invariant create_goal enforces: a goal always has a
+            # non-empty title. The old COALESCE update happily stored
+            # "" / "   ", leaving a blank goal in every list/briefing.
+            title = title.strip()
+            if not title:
+                raise GoalError("goal title must not be empty")
+        now = _utcnow()
         with self._connect() as conn:
             conn.execute(
                 "UPDATE goals SET title = COALESCE(?, title), "
                 "description = COALESCE(?, description), "
                 "status = COALESCE(?, status), updated_at = ? WHERE id = ?",
-                (title, description, status, _utcnow(), goal_id))
+                (title, description, status, now, goal_id))
+            if status in TERMINAL_GOAL_STATUSES:
+                # Closing ends any open break in the same transaction:
+                # a break left open on a closed goal used to let a later
+                # end_break flip it back to "active" (resurrection).
+                conn.execute(
+                    "UPDATE goal_breaks SET ended_at = ? WHERE goal_id = ? "
+                    "AND ended_at IS NULL", (now, goal_id))
         updated = self.get_goal(goal_id)
         assert updated is not None
         return updated
@@ -207,6 +226,15 @@ class GoalStore:
                    note: str = "") -> Goal:
         if outcome not in ("completed", "abandoned"):
             raise GoalError("outcome must be 'completed' or 'abandoned'")
+        existing = self.get_goal(goal_id)
+        if existing is None:
+            raise GoalError(f"no goal with id {goal_id}")
+        if existing.status in TERMINAL_GOAL_STATUSES:
+            # Already closed: a second close used to silently flip
+            # completed -> abandoned (or vice versa), rewriting the
+            # recorded outcome. Reopen explicitly via update_goal first.
+            raise GoalError(
+                f"goal {goal_id} is already {existing.status}")
         goal = self.update_goal(goal_id, status=outcome)
         if note:
             self.log_activity(goal_id, "note", f"Closed as {outcome}: {note}")
@@ -233,6 +261,11 @@ class GoalStore:
         return Activity(id=aid, goal_id=goal_id, ts=now, kind=kind, text=text)
 
     def recent_activity(self, goal_id: int, limit: int = 20) -> list[Activity]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            # SQLite treats LIMIT -1 as "no limit", so a negative limit
+            # silently returned the goal's whole history instead of
+            # the bounded page the caller asked for.
+            raise GoalError("activity limit must be a positive integer")
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM activities WHERE goal_id = ? "
@@ -243,8 +276,14 @@ class GoalStore:
     # ---- breaks (pausing a goal) ----------------------------------------
 
     def start_break(self, goal_id: int, reason: str = "") -> None:
-        if self.get_goal(goal_id) is None:
+        goal = self.get_goal(goal_id)
+        if goal is None:
             raise GoalError(f"no goal with id {goal_id}")
+        if goal.status in TERMINAL_GOAL_STATUSES:
+            # A break pauses live work; starting one on a closed goal
+            # used to flip it to "paused", undoing the close.
+            raise GoalError(
+                f"cannot start a break on a {goal.status} goal")
         with self._connect() as conn:
             open_break = conn.execute(
                 "SELECT id FROM goal_breaks WHERE goal_id = ? "
@@ -264,8 +303,13 @@ class GoalStore:
                 "AND ended_at IS NULL", (_utcnow(), goal_id))
             if cur.rowcount == 0:
                 raise GoalError("no open break for this goal")
+            # Only a paused goal resumes. A goal closed while its break
+            # was open (possible in databases written before closing
+            # ended breaks) keeps its terminal status — ending the
+            # break must not resurrect it to "active".
             conn.execute("UPDATE goals SET status = 'active', updated_at = ? "
-                         "WHERE id = ?", (_utcnow(), goal_id))
+                         "WHERE id = ? AND status = 'paused'",
+                         (_utcnow(), goal_id))
 
     # ---- tracked items --------------------------------------------------
 
@@ -314,8 +358,13 @@ class GoalStore:
         return [self._row_to_tracked(r) for r in rows]
 
     def track_close(self, item_id: int, evidence: str = "") -> TrackedItem:
-        if self.get_tracked(item_id) is None:
+        item = self.get_tracked(item_id)
+        if item is None:
             raise GoalError(f"no tracked item with id {item_id}")
+        if item.status == "closed":
+            # A second close used to overwrite the recorded evidence
+            # (a retry with no evidence erased it entirely).
+            raise GoalError(f"tracked item {item_id} is already closed")
         with self._connect() as conn:
             conn.execute(
                 "UPDATE tracked_items SET status = 'closed', evidence = ?, "
