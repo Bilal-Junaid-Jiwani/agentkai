@@ -33,7 +33,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..agent import Agent
-from ..memory import Memory
+from ..memory import Memory, MemoryError
 from ..permissions import Action, PermissionGate
 from ..providers import ALIASES, ProviderConfig, resolve_model
 from ..scheduler import Job, Scheduler, parse_at, validate_schedule
@@ -542,8 +542,16 @@ def create_app(token: str | None = None,
     async def memory_list():
         names = ["SOUL.md", "USER.md", "MEMORY.md",
                  "AGENTS.md", "IDENTITY.md", "TOOLS.md"]
-        files = [{"name": n, "exists": bool(memory.read(n))}
-                 for n in names]
+
+        def _exists(n: str) -> bool:
+            try:
+                return bool(memory.read(n)) or (memory.root / n).is_file()
+            except MemoryError:
+                # e.g. a symlink escaping the memory root: not a
+                # usable memory file, and listing must not 500 on it.
+                return False
+
+        files = [{"name": n, "exists": _exists(n)} for n in names]
         daily = sorted(
             (p.name for p in memory.root.glob("[0-9][0-9][0-9][0-9]-*.md")),
             reverse=True,
@@ -555,7 +563,13 @@ def create_app(token: str | None = None,
     async def memory_read(name: str):
         if "/" in name or "\\" in name or ".." in name:
             raise HTTPException(400, "invalid name")
-        content = memory.read(name)
+        try:
+            content = memory.read(name)
+        except MemoryError as exc:
+            # The name passed the segment check but still escapes the
+            # root (a symlink planted inside it): a client error,
+            # not a 500, and never the outside file's content.
+            raise HTTPException(400, str(exc)) from exc
         if not content and not (memory.root / name).exists():
             raise HTTPException(404, "no such memory file")
         return {"name": name, "content": content}
@@ -571,8 +585,11 @@ def create_app(token: str | None = None,
                      f"max {MAX_MEMORY_BYTES})")
         # Disk I/O leaves the event loop via to_thread (same pattern as
         # scheduler job runs); the rename inside Memory.replace is atomic.
-        created, backup = await asyncio.to_thread(memory.replace, name,
-                                                  req.content)
+        try:
+            created, backup = await asyncio.to_thread(memory.replace, name,
+                                                      req.content)
+        except MemoryError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return JSONResponse(
             {"name": name, "created": created, "backup": backup,
              "bytes": len(raw)},

@@ -28,6 +28,11 @@ core files at the start of each run and appends what it learns.
   file — a running journal of what happened.
 - **Search:** `search("query")` does keyword retrieval across all memory
   files and returns ranked hits with file and line references.
+- **Confined to its root:** every read/write is resolved inside
+  `~/.agentkai/memory/`; a name like `../outside.md`, an absolute path
+  elsewhere, a crafted `INDEX.md` entry, or a symlink pointing out of
+  the tree is refused with `MemoryError` instead of touching files
+  outside the memory store.
 
 Everything is API-accessible too (`agentkai.memory.Memory`), and the
 [dashboard](dashboard.md) has a memory browser page.

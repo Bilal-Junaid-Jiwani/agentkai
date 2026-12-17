@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from agentkai.memory import Memory
+from agentkai.memory import Memory, MemoryError
 
 
 @pytest.fixture()
@@ -141,3 +141,72 @@ def test_replace_creates_and_backs_up(mem):
     assert mem.read("NOTES.md") == "second version"
     # the old content survives in the sidecar, byte-identical
     assert mem.read("NOTES.md.bak") == "first version"
+
+
+def test_memory_paths_cannot_escape_the_root(mem, tmp_path):
+    # The dashboard rejected ".." in its {name} segment, but the store
+    # itself did not: read/write/append/replace with "../outside.md"
+    # (or an absolute path, or a symlink planted inside the root) were
+    # arbitrary file access outside the memory tree.
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside secret")
+    for bad in ("../outside.md", "people/../../outside.md",
+                str(outside), "", "   ", "."):
+        with pytest.raises(MemoryError):
+            mem.read(bad)
+    with pytest.raises(MemoryError):
+        mem.write("../pwned.md", "x")
+    with pytest.raises(MemoryError):
+        mem.append("../outside.md", "x")
+    with pytest.raises(MemoryError):
+        mem.replace("../outside.md", "x")
+    assert not (tmp_path / "pwned.md").exists()
+    assert outside.read_text() == "outside secret"
+    assert not (tmp_path / "outside.md.bak").exists()
+
+    (mem.root / "link.md").symlink_to(outside)
+    with pytest.raises(MemoryError):
+        mem.read("link.md")
+    with pytest.raises(MemoryError):
+        mem.replace("link.md", "x")
+    # search must not leak the symlinked outside file either
+    assert mem.search("outside secret") == []
+    # legitimate nested paths still work, parents created as needed
+    mem.write("people/nested.md", "nested ok")
+    assert mem.read("people/nested.md") == "nested ok"
+    mem.append("notes/deep.md", "deep")
+    assert mem.read("notes/deep.md") == "deep"
+
+
+def test_crafted_index_entry_cannot_escape_the_root(mem, tmp_path):
+    # INDEX.md is plain editable markdown; an entry pointing outside
+    # the root used to make person()/add_person() read and return the
+    # outside file.
+    (tmp_path / "outside.md").write_text("outside secret")
+    mem.add_person("Ada", "hi")
+    (mem.root / "people" / "INDEX.md").write_text(
+        "# People Index\n\n- **Evil** — `../outside.md`\n")
+    with pytest.raises(MemoryError):
+        mem.person("Evil")
+    with pytest.raises(MemoryError):
+        mem.add_person("Evil")
+
+
+def test_deleted_person_page_is_recreated(mem):
+    page = mem.add_person("Ada Lovelace", "first programmer")
+    page.unlink()
+    # Indexed but missing used to raise FileNotFoundError on lookup and
+    # return a nonexistent path on add; the stub is recreated instead.
+    assert "# Ada Lovelace" in mem.person("ada lovelace")
+    assert page.exists()
+    page.unlink()
+    assert mem.add_person("Ada Lovelace") == page
+    assert page.exists()
+
+
+def test_search_limit_must_be_positive(mem):
+    mem.write("memory", "blorpt one\nblorpt two\n")
+    for bad in (0, -1, True, "2"):
+        with pytest.raises(MemoryError):
+            mem.search("blorpt", limit=bad)
+    assert len(mem.search("blorpt", limit=1)) == 1

@@ -412,6 +412,27 @@ async def test_memory_write_rejects_bad_input(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_memory_symlink_escape_is_400_not_500(tmp_path):
+    # A symlink inside the memory root pointing outside passes the
+    # dashboard's ".." segment check; the store refuses it and the
+    # endpoints answer 400 (never the outside content, never a 500).
+    mem = Memory(root=tmp_path / "memory")
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside secret")
+    (mem.root / "SOUL.md").symlink_to(outside)
+    async with client(memory=mem) as c:
+        r = await c.get("/api/memory/SOUL.md?token=" + TOKEN)
+        assert r.status_code == 400
+        assert "outside secret" not in r.text
+        r = await c.put("/api/memory/SOUL.md?token=" + TOKEN,
+                        json={"content": "x"})
+        assert r.status_code == 400
+        assert outside.read_text() == "outside secret"
+        r = await c.get("/api/memory?token=" + TOKEN)
+        assert r.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_tools_endpoint():
     async with client() as c:
         body = (await c.get(f"/api/tools?token={TOKEN}")).json()

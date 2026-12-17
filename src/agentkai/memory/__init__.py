@@ -23,6 +23,10 @@ def _slug(name: str) -> str:
     return slug or "unnamed"
 
 
+class MemoryError(ValueError):
+    """A memory operation was refused (e.g. a path escaping the root)."""
+
+
 class Memory:
     def __init__(self, root: str | Path = "~/.agentkai/memory"):
         self.root = Path(root).expanduser()
@@ -31,13 +35,43 @@ class Memory:
     # ---- low-level file access -------------------------------------------
 
     def _path(self, name: str) -> Path:
-        return self.root / name
+        """Resolve *name* inside the memory root, or refuse it.
+
+        The store is confined to its root (the same rule the media
+        tools apply to their dirs): a name like ``"../outside.md"``,
+        an absolute path elsewhere, a crafted ``INDEX.md`` entry
+        pointing out of the tree, or a symlink planted inside the
+        root must not turn read/write/append/replace into arbitrary
+        file access. The dashboard already rejects ``..`` in its
+        ``{name}`` segment, but the store itself — the layer every
+        caller goes through — did not, so direct API use (and the
+        people/groups index, which is plain editable markdown)
+        escaped freely. The path is fully resolved, collapsing
+        ``..`` and symlinks, before the containment check.
+        """
+        if not isinstance(name, str) or not name.strip():
+            raise MemoryError(f"memory file name is empty: {name!r}")
+        p = Path(name).expanduser()
+        if not p.is_absolute():
+            p = self.root / p
+        resolved = p.resolve()
+        root = self.root.resolve()
+        if resolved == root or root not in resolved.parents:
+            raise MemoryError(
+                f"memory path escapes the memory root: {name!r}")
+        return resolved
 
     def _resolve_section(self, section: str) -> str:
+        if not isinstance(section, str):
+            raise MemoryError(
+                f"memory section must be a string, "
+                f"got {type(section).__name__}")
         return SECTIONS.get(section.strip().lower(), section)
 
     def read(self, name: str) -> str:
         p = self._path(name)
+        if p.is_dir():
+            raise MemoryError(f"memory path is a directory: {name!r}")
         return p.read_text(encoding="utf-8") if p.exists() else ""
 
     def write(self, section: str, text: str) -> None:
@@ -46,7 +80,9 @@ class Memory:
         ``section`` is one of "soul" | "user" | "memory" | "identity", or a
         literal filename such as "SOUL.md" (backwards compatible).
         """
-        self._path(self._resolve_section(section)).write_text(text, encoding="utf-8")
+        p = self._path(self._resolve_section(section))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
 
     def replace(self, name: str, text: str) -> tuple[bool, str | None]:
         """Replace a root-level memory file, keeping the previous version.
@@ -59,17 +95,23 @@ class Memory:
         or None when there was no previous version to keep.
         """
         p = self._path(name)
+        if p.is_dir():
+            raise MemoryError(f"memory path is a directory: {name!r}")
         created = not p.exists()
         backup: str | None = None
         if not created:
             backup = name + ".bak"
             p.replace(self._path(backup))  # atomic: old content is the .bak
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
         return created, backup
 
     def append(self, name: str, content: str) -> None:
         p = self._path(name)
+        if p.is_dir():
+            raise MemoryError(f"memory path is a directory: {name!r}")
         prev = p.read_text(encoding="utf-8") if p.exists() else ""
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(prev + content, encoding="utf-8")
 
     # ---- daily log --------------------------------------------------------
@@ -92,12 +134,13 @@ class Memory:
     # ---- people / groups ---------------------------------------------------
 
     def _index_path(self, kind: str) -> Path:
-        return self.root / kind / "INDEX.md"
+        # Through _path, so a symlinked people/ or groups/ dir pointing
+        # out of the root is refused like any other escape.
+        return self._path(f"{kind}/INDEX.md")
 
     def _ensure_index(self, kind: str) -> None:
-        d = self.root / kind
-        d.mkdir(parents=True, exist_ok=True)
         idx = self._index_path(kind)
+        idx.parent.mkdir(parents=True, exist_ok=True)
         if not idx.exists():
             idx.write_text(f"# {kind.title()} Index\n\n", encoding="utf-8")
 
@@ -111,16 +154,27 @@ class Memory:
                 entries[m.group(1).strip()] = m.group(2).strip()
         return entries
 
+    @staticmethod
+    def _stub(name: str, notes: str = "") -> str:
+        return (f"# {name}\n\n{notes.strip()}\n" if notes.strip()
+                else f"# {name}\n")
+
     def _add_entry(self, kind: str, name: str, notes: str = "") -> Path:
         self._ensure_index(kind)
         entries = self._index_entries(kind)
         if name in entries:
-            return self.root / entries[name]
+            # _path refuses a crafted index entry that points outside
+            # the root; a page deleted by hand is recreated instead of
+            # returning a path that does not exist.
+            page = self._path(entries[name])
+            if not page.exists():
+                page.parent.mkdir(parents=True, exist_ok=True)
+                page.write_text(self._stub(name, notes), encoding="utf-8")
+            return page
         rel = f"{kind}/{_slug(name)}.md"
-        page = self.root / rel
+        page = self._path(rel)
         if not page.exists():
-            page.write_text(f"# {name}\n\n{notes.strip()}\n" if notes.strip()
-                            else f"# {name}\n", encoding="utf-8")
+            page.write_text(self._stub(name, notes), encoding="utf-8")
         with self._index_path(kind).open("a", encoding="utf-8") as fh:
             fh.write(f"- **{name}** — `{rel}`\n")
         return page
@@ -133,24 +187,29 @@ class Memory:
         """Add a group page (idempotent) and return its path."""
         return self._add_entry("groups", name, notes)
 
+    def _lookup(self, kind: str, name: str) -> str:
+        for known, rel in self._index_entries(kind).items():
+            if known.lower() == name.strip().lower():
+                page = self._path(rel)  # refuses crafted escaping entries
+                if not page.exists():
+                    # Indexed but deleted by hand: recreate the stub
+                    # rather than raising FileNotFoundError forever.
+                    page.parent.mkdir(parents=True, exist_ok=True)
+                    page.write_text(self._stub(known), encoding="utf-8")
+                return page.read_text(encoding="utf-8")
+        page = self._add_entry(kind, name.strip())
+        return page.read_text(encoding="utf-8")
+
     def person(self, name: str) -> str:
         """Look up a person page by name; create a stub if it doesn't exist.
 
         Returns the page's markdown content.
         """
-        for known, rel in self._index_entries("people").items():
-            if known.lower() == name.strip().lower():
-                return (self.root / rel).read_text(encoding="utf-8")
-        page = self._add_entry("people", name.strip())
-        return page.read_text(encoding="utf-8")
+        return self._lookup("people", name)
 
     def group(self, name: str) -> str:
         """Look up a group page by name; create a stub if it doesn't exist."""
-        for known, rel in self._index_entries("groups").items():
-            if known.lower() == name.strip().lower():
-                return (self.root / rel).read_text(encoding="utf-8")
-        page = self._add_entry("groups", name.strip())
-        return page.read_text(encoding="utf-8")
+        return self._lookup("groups", name)
 
     def people(self) -> dict[str, str]:
         """Return {display name: relative path} for all known people."""
@@ -162,8 +221,11 @@ class Memory:
     # ---- retrieval --------------------------------------------------------
 
     def _iter_markdown(self):
+        root = self.root.resolve()
         for p in sorted(self.root.rglob("*.md")):
-            if p.is_file():
+            # A symlinked .md pointing out of the root is not memory:
+            # searching it would leak outside content into hits.
+            if p.is_file() and root in p.resolve().parents:
                 yield p
 
     def search(self, query: str, limit: int = 10) -> list[dict]:
@@ -173,6 +235,12 @@ class Memory:
         ``file`` (path relative to the memory root), ``lineno``,
         ``line``, and ``score``. Reference a hit as ``f"{file}:{lineno}"``.
         """
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            # hits[:-1] would silently drop the last hit instead of
+            # meaning "no limit" (the goals store learned the SQLite
+            # version of this lesson in 0.6.63).
+            raise MemoryError("search limit must be a positive integer")
         terms = [t for t in re.findall(r"[a-z0-9]+", query.lower()) if len(t) > 2]
         if not terms:
             return []

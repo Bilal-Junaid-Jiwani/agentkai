@@ -3,6 +3,37 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.64] - 2026-12-17
+
+### Fixed
+- **The memory store could escape its own root.** The dashboard
+  rejected `..` in its `/api/memory/{name}` segment, but the store
+  itself — the layer every caller goes through — joined names onto
+  the root unchecked, so `read` / `write` / `append` / `replace` with
+  `"../outside.md"` (or an absolute path, or a symlink planted inside
+  the root) were arbitrary file access outside the memory tree, a
+  crafted `people/INDEX.md` entry made `person()` / `add_person()`
+  read and return an outside file, and `search` happily indexed a
+  symlinked `.md` pointing out of the tree (all verified before the
+  fix). Every path is now fully resolved (collapsing `..` and
+  symlinks) and refused with the new `MemoryError` when it would
+  land outside the root — the same confinement the media tools
+  already apply — and the dashboard answers 400 (not a 500, never
+  the outside content) for a symlinked name that passes its segment
+  check. Legitimate nested paths still work and create their parent
+  directories. Alongside: a person/group page deleted by hand is
+  recreated as a stub instead of raising `FileNotFoundError` on
+  lookup (or returning a nonexistent path on add) forever, and
+  `search(limit=...)` must be a positive integer — `hits[:-1]`
+  silently dropped the last hit instead of meaning "no limit".
+  Pinned by `test_memory_paths_cannot_escape_the_root`,
+  `test_crafted_index_entry_cannot_escape_the_root`,
+  `test_deleted_person_page_is_recreated`, and
+  `test_search_limit_must_be_positive` in `tests/test_memory.py`,
+  plus `test_memory_symlink_escape_is_400_not_500` in
+  `tests/test_dashboard.py`; `docs/memory.md` now states the
+  confinement rule.
+
 ## [0.6.63] - 2026-12-16
 
 ### Fixed
