@@ -372,6 +372,20 @@ def _verify_user_skill(path: Path) -> None:
             f"reinstall with force to accept")
 
 
+def _remove_path(path: Path) -> None:
+    """Delete a directory tree, or just the link when *path* is a symlink.
+
+    ``shutil.rmtree`` refuses a symlink outright (bare ``OSError``), and
+    following one would delete the target's contents — neither is what
+    removing/replacing a skill entry means. Unlinking removes only the
+    entry inside the skills dir; the target stays untouched.
+    """
+    if path.is_symlink() or not path.is_dir():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+
+
 def install_skill(source: str, name: str | None = None,
                   force: bool = False,
                   trust_remote: bool = False,
@@ -403,7 +417,10 @@ def install_skill(source: str, name: str | None = None,
     skill_name = _skill_name_from_source(source, name)
     dest = user_skills_dir() / skill_name
     backup: Path | None = None
-    if dest.exists():
+    # is_symlink too: a broken link at dest is still an existing entry —
+    # exists() alone misses it and copytree then dies with a bare
+    # FileExistsError instead of the already-installed SkillError.
+    if dest.exists() or dest.is_symlink():
         if not force:
             raise SkillError(
                 f"skill {skill_name!r} already installed at {dest} "
@@ -413,8 +430,8 @@ def install_skill(source: str, name: str | None = None,
         # mismatch), the previous install is restored — deleting first
         # made a failed forced reinstall a one-way data-loss door.
         backup = dest.parent / (dest.name + ".install-bak")
-        if backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
+        if backup.exists() or backup.is_symlink():
+            _remove_path(backup)
         dest.replace(backup)
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -459,19 +476,43 @@ def install_skill(source: str, name: str | None = None,
         (dest / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2), encoding="utf-8")
     except Exception:
-        if dest.exists():
-            shutil.rmtree(dest, ignore_errors=True)
-        if backup is not None and backup.exists():
+        if dest.exists() or dest.is_symlink():
+            try:
+                _remove_path(dest)
+            except OSError:
+                pass  # best effort: the original error is the one to raise
+        if backup is not None and (backup.exists() or backup.is_symlink()):
             backup.replace(dest)  # restore the previous working install
         raise
-    if backup is not None and backup.exists():
-        shutil.rmtree(backup, ignore_errors=True)
+    if backup is not None and (backup.exists() or backup.is_symlink()):
+        # A symlinked previous skill must not crash a successful install
+        # (rmtree on the link raised OSError) nor delete its target.
+        _remove_path(backup)
     return dest
 
 
 def remove_skill(name: str) -> None:
-    """Remove a user-installed skill. Bundled skills cannot be removed."""
-    target = user_skills_dir() / name
+    """Remove a user-installed skill. Bundled skills cannot be removed.
+
+    ``name`` must be one plain directory name inside the user skills
+    dir. Install validates its name, but remove joined the raw argument
+    onto the skills dir unchecked, so ``remove_skill("../../docs")``
+    (or an absolute path, or ``""``/``"."`` for the skills dir itself,
+    or ``".."`` for the whole agentkai home) handed an arbitrary
+    directory to ``shutil.rmtree``. A symlinked skill entry is unlinked
+    only — its target is never deleted — instead of dying with
+    rmtree's bare ``OSError`` (which the CLI does not catch).
+    """
+    if not isinstance(name, str) or not name.strip() \
+            or name in (".", "..") or Path(name).name != name:
+        raise SkillError(
+            f"invalid skill name {name!r}: a skill name is a single "
+            "directory name inside the user skills dir")
+    root = user_skills_dir()
+    target = root / name
+    if target.is_symlink():
+        target.unlink()  # the entry goes; the link target stays
+        return
     if not target.is_dir():
         bundled = BUNDLED_DIR / name
         if (bundled / "SKILL.md").exists():
@@ -479,6 +520,13 @@ def remove_skill(name: str) -> None:
                 f"skill {name!r} is bundled with agentkai and cannot be "
                 f"removed")
         raise SkillError(f"skill {name!r} is not installed")
+    # Belt and braces: the resolved target must be a direct child of
+    # the resolved skills dir (a skills dir reached through a symlink
+    # resolves consistently on both sides).
+    if target.resolve().parent != root.resolve():
+        raise SkillError(
+            f"invalid skill name {name!r}: refusing to remove anything "
+            "outside the user skills dir")
     shutil.rmtree(target)
 
 

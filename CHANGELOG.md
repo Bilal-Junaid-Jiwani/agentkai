@@ -3,6 +3,31 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.65] - 2026-12-18
+
+### Fixed
+- **`skills remove` could delete a directory outside the skills
+  dir.** Install validated its skill name, but `remove_skill` joined
+  the raw argument onto `~/.agentkai/skills/` unchecked, so
+  `agentkai skills remove ../../docs` — or an absolute path, or `""`
+  / `"."` for the skills dir itself, or `".."` for the whole
+  agentkai home — handed an arbitrary directory to `shutil.rmtree`
+  (verified before the fix). The name must now be a single plain
+  directory name and the resolved target a direct child of the
+  resolved skills dir, refused with `SkillError` otherwise; plain
+  names (including hand-placed ones install would not create) still
+  remove exactly that skill, and bundled skills stay unremovable.
+  Alongside, a symlinked skill entry no longer dies with rmtree's
+  bare `OSError` (which the CLI does not catch): removing it unlinks
+  only the entry and never touches the link target, a broken link is
+  removable too, and a forced reinstall over a symlinked skill no
+  longer crashes cleaning up its moved-aside backup (or misses a
+  broken link at the destination and dies with `FileExistsError`).
+  Pinned by `test_remove_skill_cannot_escape_user_skills_dir`,
+  `test_remove_symlinked_skill_unlinks_only_the_entry`, and
+  `test_force_install_over_symlinked_skill` in `tests/test_skills.py`;
+  `docs/skills.md` now states the confinement rule.
+
 ## [0.6.64] - 2026-12-17
 
 ### Fixed

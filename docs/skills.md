@@ -15,7 +15,11 @@ agentkai skills remove my-skill
 ```
 
 Installs go to `~/.agentkai/skills/`. Bundled skills ship with the
-package and can't be removed.
+package and can't be removed. `skills remove` takes a plain skill
+name and only ever deletes that one directory inside
+`~/.agentkai/skills/` — a path-like name (`../…`, absolute, empty) is
+refused, and removing a symlinked skill unlinks the entry without
+touching its target.
 
 ## Bundled skill catalog
 

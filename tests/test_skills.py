@@ -250,6 +250,66 @@ def test_remove_missing(home_env):
         remove_skill("nope")
 
 
+def test_remove_skill_cannot_escape_user_skills_dir(home_env, tmp_path):
+    # Install validates its name; remove used to join the raw argument
+    # onto the skills dir, so a traversal/absolute/empty name handed an
+    # arbitrary directory to shutil.rmtree.
+    outside = tmp_path / "outside-victim"  # sibling of the skills dir
+    outside.mkdir()
+    (outside / "keep.txt").write_text("sentinel")
+    (home_env / "skills").mkdir(parents=True)
+    (home_env / "skills" / "real").mkdir()
+    for bad in ("../outside-victim",
+                str(outside), "", "   ", ".", "..", "real/nested",
+                "real/"):
+        with pytest.raises(SkillError, match="invalid skill name"):
+            remove_skill(bad)
+    assert (outside / "keep.txt").read_text() == "sentinel"
+    assert (home_env / "skills" / "real").is_dir()  # untouched
+    assert home_env.is_dir()  # ".." did not take the whole home
+    # A plain name still removes exactly that skill.
+    remove_skill("real")
+    assert not (home_env / "skills" / "real").exists()
+
+
+def test_remove_symlinked_skill_unlinks_only_the_entry(home_env, tmp_path):
+    # A symlinked skill entry: rmtree died with a bare OSError (the CLI
+    # catches only SkillError); following the link would delete the
+    # target. Removing must unlink the entry and keep the target.
+    target = tmp_path / "dev-skill"
+    target.mkdir()
+    (target / "SKILL.md").write_text(
+        "---\nname: linked\ndescription: x\nversion: 0.1.0\n---\nbody\n")
+    skills = home_env / "skills"
+    skills.mkdir(parents=True)
+    (skills / "linked").symlink_to(target, target_is_directory=True)
+    (skills / "broken").symlink_to(tmp_path / "gone",
+                                   target_is_directory=True)
+    remove_skill("linked")
+    assert not (skills / "linked").is_symlink()
+    assert (target / "SKILL.md").exists()  # target untouched
+    remove_skill("broken")  # a broken link is still a removable entry
+    assert not (skills / "broken").is_symlink()
+
+
+def test_force_install_over_symlinked_skill(home_env, tmp_path):
+    # The moved-aside backup of a symlinked skill is a symlink: cleanup
+    # rmtree'd it and crashed a successful install with OSError.
+    src = _make_skill_dir(tmp_path)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("sentinel")
+    skills = home_env / "skills"
+    skills.mkdir(parents=True)
+    (skills / "myskill").symlink_to(target, target_is_directory=True)
+    with pytest.raises(SkillError, match="already installed"):
+        install_skill(str(src))
+    dest = install_skill(str(src), force=True)
+    assert (dest / "SKILL.md").exists() and not dest.is_symlink()
+    assert (target / "keep.txt").read_text() == "sentinel"
+    assert not (skills / "myskill.install-bak").is_symlink()
+
+
 # ---- http client -------------------------------------------------------------
 
 def test_http_error_never_leaks_headers():
