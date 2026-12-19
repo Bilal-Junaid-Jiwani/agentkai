@@ -33,6 +33,40 @@ def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _run_dir(run_id: str, root: str | Path) -> Path:
+    """The directory for ``run_id`` under ``root``, confined to it.
+
+    A run id is a single plain directory name (the generated hex ids
+    and the gateway's ``gateway-<session>`` ids all are). Anything
+    else — ``../outside``, an absolute path, ``""`` / ``"."`` /
+    ``".."`` — joined onto the root unchecked would read or append
+    an ``events.jsonl`` outside the runs tree, and a symlinked run
+    dir planted inside the root would do the same, so the resolved
+    directory must be exactly ``<resolved root>/<run_id>``. Refused
+    with ValueError, the same confinement the memory store and
+    ``skills remove`` already apply.
+    """
+    if (not isinstance(run_id, str) or not run_id
+            or run_id in (".", "..") or Path(run_id).name != run_id):
+        raise ValueError(f"invalid run id: {run_id!r}")
+    root_resolved = Path(root).expanduser().resolve()
+    run_dir = root_resolved / run_id
+    if (run_dir.is_symlink() or run_dir.exists()) \
+            and run_dir.resolve() != run_dir:
+        raise ValueError(f"run id escapes the runs root: {run_id!r}")
+    return run_dir
+
+
+def _events_path(run_dir: Path) -> Path:
+    """``events.jsonl`` inside ``run_dir``, refusing a symlinked log
+    file that would read or append outside the run's own directory."""
+    path = run_dir / "events.jsonl"
+    if (path.is_symlink() or path.exists()) \
+            and path.resolve() != path:
+        raise ValueError(f"event log escapes its run dir: {path}")
+    return path
+
+
 @dataclass
 class Event:
     seq: int
@@ -74,9 +108,9 @@ class EventLog:
                  on_event: Callable[[Event], None] | None = None):
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self.root = Path(root).expanduser() if root else DEFAULT_ROOT
-        self.dir = self.root / self.run_id
+        self.dir = _run_dir(self.run_id, self.root)
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.path = self.dir / "events.jsonl"
+        self.path = _events_path(self.dir)
         self._lock = threading.Lock()
         self._listeners: list[Callable[[Event], None]] = []
         if on_event is not None:
@@ -176,7 +210,7 @@ def replay(run_id: str, root: str | Path = DEFAULT_ROOT) -> Iterator[Event]:
     split a multi-byte UTF-8 character, and a strict decode would
     raise UnicodeDecodeError before any line could be skipped.
     """
-    path = Path(root).expanduser() / run_id / "events.jsonl"
+    path = _events_path(_run_dir(run_id, root))
     if not path.exists():
         raise FileNotFoundError(f"no event log for run {run_id!r} at {path}")
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -195,8 +229,17 @@ def list_runs(root: str | Path = DEFAULT_ROOT) -> list[str]:
     root = Path(root).expanduser()
     if not root.exists():
         return []
-    runs = [p.name for p in root.iterdir()
-            if p.is_dir() and (p / "events.jsonl").exists()]
+    # Only real run dirs directly under the root: a symlinked entry
+    # (or a symlinked events.jsonl) pointing outside is not a run
+    # this root owns, and summarize() would follow it out.
+    runs = []
+    for p in root.iterdir():
+        try:
+            log = _events_path(_run_dir(p.name, root))
+        except ValueError:
+            continue
+        if p.is_dir() and log.exists():
+            runs.append(p.name)
     runs.sort(key=lambda r: (root / r / "events.jsonl").stat().st_mtime,
               reverse=True)
     return runs

@@ -179,7 +179,7 @@ def runs_show(run_id: str = typer.Argument(..., help="Run id"),
     root = _runs_root()
     try:
         evs = list(events.replay(run_id, root=root))
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         typer.echo(f"no run {run_id!r} (looked in {root})", err=True)
         raise typer.Exit(code=1)
     if json_output:

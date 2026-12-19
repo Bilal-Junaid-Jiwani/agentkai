@@ -130,4 +130,8 @@ https://github.com/Bilal-Junaid-Jiwani/agentkai/issues with the log
 (redact any keys first — they should never appear, but check). If a run
 was killed mid-write, the log's last line may be cut off — `runs show`
 and `runs list` skip the partial line and show the rest of the run,
-even when the cut falls inside a multi-byte character.
+even when the cut falls inside a multi-byte character. Run ids are
+confined to the runs root: a run id is a single plain directory name
+under `~/.agentkai/runs/`, so `runs show` with a path-like id (or a
+symlinked run dir pointing elsewhere) is refused rather than reading
+an `events.jsonl` outside the tree.

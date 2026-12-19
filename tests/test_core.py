@@ -439,6 +439,57 @@ def test_event_seq_resumes_past_split_multibyte_line(tmp_path):
     assert seqs == [1, 3, 4]
 
 
+def test_run_id_cannot_escape_the_runs_root(tmp_path):
+    """run_id was joined onto the runs root unchecked: EventLog with
+    "../outside" (or an absolute path) created and appended an
+    events.jsonl outside the tree, replay/summarize read one back,
+    and a symlinked run dir was listed and followed out. A run id
+    must now be a single plain name resolving to a direct child of
+    the root; plain ids (hex, gateway-...) still work."""
+    root = tmp_path / "runs"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    _write_log(tmp_path, "outside", [
+        json.dumps({"seq": 1, "ts": "t", "type": "run_start",
+                    "data": {"model": "secret"}}),
+    ])
+    for bad in ("../outside", "..", ".", "a/b", str(outside)):
+        with pytest.raises(ValueError):
+            EventLog(run_id=bad, root=root)
+    for bad in ("../outside", "..", ".", "", "a/b", str(outside)):
+        with pytest.raises(ValueError):
+            list(replay(bad, root))
+        with pytest.raises(ValueError):
+            summarize(bad, root)
+    # Nothing was created or appended outside.
+    assert (outside / "events.jsonl").read_text().count("\n") == 1
+    # A symlinked run dir pointing out is refused and not listed.
+    (root / "linked").symlink_to(outside)
+    with pytest.raises(ValueError):
+        EventLog(run_id="linked", root=root)
+    with pytest.raises(ValueError):
+        list(replay("linked", root))
+    assert "linked" not in list_runs(root)
+    # A symlinked events.jsonl inside a real run dir is refused too.
+    (root / "r-link").mkdir()
+    (root / "r-link" / "events.jsonl").symlink_to(
+        outside / "events.jsonl")
+    with pytest.raises(ValueError):
+        EventLog(run_id="r-link", root=root)
+    with pytest.raises(ValueError):
+        list(replay("r-link", root))
+    assert "r-link" not in list_runs(root)
+    assert (outside / "events.jsonl").read_text().count("\n") == 1
+    # Plain ids still write, replay, summarize and list.
+    log = EventLog(run_id="gateway-session-1", root=root)
+    log.record("run_start", model="m")
+    log.close()
+    assert [e.type for e in replay("gateway-session-1", root)] == [
+        "run_start"]
+    assert summarize("gateway-session-1", root)["model"] == "m"
+    assert list_runs(root) == ["gateway-session-1"]
+
+
 # -- 5. aliases -------------------------------------------------------------------
 
 def test_alias_resolution():

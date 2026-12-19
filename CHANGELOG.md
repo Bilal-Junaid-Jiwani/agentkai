@@ -3,6 +3,26 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.66] - 2026-12-19
+
+### Fixed
+- **A run id could escape the runs root.** `EventLog`, `replay` and
+  `summarize` joined the raw `run_id` onto `~/.agentkai/runs/`
+  unchecked, so `EventLog(run_id="../outside")` — or an absolute
+  path — created and appended an `events.jsonl` outside the runs
+  tree, `agentkai runs show ../../elsewhere` read one back, and a
+  symlinked run dir (or symlinked `events.jsonl`) planted inside
+  the root was listed by `runs list` and followed out (all
+  verified before the fix). A run id must now be a single plain
+  directory name resolving to exactly `<runs root>/<run_id>`,
+  refused with `ValueError` otherwise (`runs show` reports it as
+  "no run", not a traceback); plain ids — the generated hex ids
+  and the gateway's `gateway-<session>` ids — still write, replay,
+  summarize and list exactly as before. Pinned by
+  `test_run_id_cannot_escape_the_runs_root` in
+  `tests/test_core.py`; `docs/troubleshooting.md` now states the
+  confinement rule.
+
 ## [0.6.65] - 2026-12-18
 
 ### Fixed
