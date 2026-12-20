@@ -205,7 +205,7 @@ def _get_scheduler():
 @scheduler_app.command("add")
 def scheduler_add(
         name: str = typer.Argument(..., help="Job name (unique)"),
-        schedule: str = typer.Option(..., "--schedule", "-s",
+        schedule: str = typer.Option("", "--schedule", "-s",
                                      help='Cron "m h dom mon dow", e.g. '
                                           '"*/15 * * * *"'),
         prompt: str = typer.Option("", "--prompt", "-p",
@@ -221,25 +221,36 @@ def scheduler_add(
                                     help="Legacy shell command (no agent)")):
     """Add a scheduled job. Either --prompt (agent job) or --command."""
     from .scheduler import Job
+    if at and schedule:
+        typer.echo("give either --schedule (cron) or --at (one-shot), "
+                   "not both", err=True)
+        raise typer.Exit(code=2)
     if at:
         schedule = f"@at:{at}"
         job_type = "at"
+    elif not schedule:
+        typer.echo("give --schedule (cron) or --at (one-shot ISO "
+                   "datetime)", err=True)
+        raise typer.Exit(code=2)
     if job_type not in ("cron", "at", "heartbeat", "dreaming"):
         typer.echo(f"unknown job type: {job_type}", err=True)
         raise typer.Exit(code=2)
-    if not prompt and not command and job_type in ("cron", "at"):
+    if not prompt.strip() and not command.strip() \
+            and job_type in ("cron", "at"):
         typer.echo("give --prompt (agent job) or --command (shell job)",
                    err=True)
         raise typer.Exit(code=2)
     sched = _get_scheduler()
+    job = Job(name=name, schedule=schedule, command=command,
+              prompt=prompt, model_alias=model, job_type=job_type)
     try:
-        sched.add(Job(name=name, schedule=schedule, command=command,
-                      prompt=prompt, model_alias=model, job_type=job_type))
+        sched.add(job)
     except ValueError as exc:
-        typer.echo(f"bad schedule {schedule!r}: {exc}", err=True)
+        typer.echo(f"cannot add job: {exc}", err=True)
         sched.close()
         raise typer.Exit(code=2)
-    typer.echo(f"added job {name!r} [{job_type}] schedule={schedule}")
+    typer.echo(f"added job {job.name!r} [{job.job_type}] "
+               f"schedule={schedule}")
     sched.close()
 
 

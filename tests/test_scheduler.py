@@ -219,7 +219,7 @@ def test_cli_scheduler_add_rejects_garbage_schedule(tmp_path, monkeypatch):
                                     "--schedule", "not a cron",
                                     "--prompt", "tidy up"])
     assert r.exit_code == 2, r.output
-    assert "bad schedule" in r.output
+    assert "cannot add job" in r.output
     r = runner.invoke(cli_mod.app, ["scheduler", "list"])
     assert "bad" not in r.output
 
@@ -486,6 +486,57 @@ def test_cli_scheduler_add_needs_prompt_or_command(tmp_path, monkeypatch):
     r = runner.invoke(cli_mod.app, ["scheduler", "add", "bad",
                                    "--schedule", "* * * * *"])
     assert r.exit_code == 2
+
+
+def test_add_rejects_jobs_that_cannot_run_as_labeled(tmp_path):
+    """The store enforces the job invariants itself: a blank name, an
+    unknown type, a cron/at job with no work, or an "at" job on a cron
+    schedule (which would recur forever) are refused at add time
+    instead of sitting in the store looking scheduled."""
+    s = Scheduler(db=tmp_path / "sched.db")
+    for job in (
+            Job(name="   ", schedule="0 2 * * *", prompt="x"),
+            Job(name="typo", schedule="0 2 * * *", job_type="heartbeet"),
+            Job(name="empty", schedule="0 2 * * *"),
+            Job(name="blank", schedule="0 2 * * *", prompt="   "),
+            Job(name="recur", schedule="0 2 * * *", prompt="x",
+                job_type="at")):
+        with pytest.raises(ValueError):
+            s.add(job)
+    assert s.list() == []  # nothing was stored
+    # An @at: schedule added with the default cron type is stored
+    # labeled as the one-shot it already was.
+    s.add(Job(name="once", schedule="@at:2027-01-01T09:00", prompt="x"))
+    assert s.get("once").job_type == "at"
+    # Names are stored stripped, so lookups by the plain name work.
+    s.add(Job(name="  nightly  ", schedule="0 2 * * *", prompt="x"))
+    assert s.get("nightly") is not None
+    # Heartbeat/dreaming jobs need no prompt: theirs is generated.
+    s.add(Job(name="hb", schedule="*/30 * * * *", job_type="heartbeat"))
+    s.close()
+
+
+def test_cli_scheduler_add_at_without_schedule(tmp_path, monkeypatch):
+    """The documented one-shot form (docs/scheduler.md) passes --at
+    with no --schedule; it used to fail with "Missing option
+    '--schedule'" before ever reaching the store."""
+    monkeypatch.setattr(cli_mod, "_get_scheduler",
+                        lambda: Scheduler(db=tmp_path / "cli.db"))
+    runner = typer.testing.CliRunner()
+    r = runner.invoke(cli_mod.app, ["scheduler", "add", "remind-call",
+                                    "--at", "2027-01-01T09:00",
+                                    "--prompt", "call the bank"])
+    assert r.exit_code == 0, r.output
+    assert "[at]" in r.output
+    # Neither --schedule nor --at, and both at once, are usage errors.
+    r = runner.invoke(cli_mod.app, ["scheduler", "add", "bad",
+                                    "--prompt", "x"])
+    assert r.exit_code == 2, r.output
+    r = runner.invoke(cli_mod.app, ["scheduler", "add", "bad",
+                                    "--schedule", "0 2 * * *",
+                                    "--at", "2027-01-01T09:00",
+                                    "--prompt", "x"])
+    assert r.exit_code == 2, r.output
 
 
 def test_scheduler_rejects_blocklisted_shell_jobs(tmp_path):

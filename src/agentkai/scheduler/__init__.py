@@ -415,7 +415,37 @@ class Scheduler:
         return _is_dangerous(command)
 
     def add(self, job: Job) -> None:
+        # The store enforces the job invariants itself, not just the
+        # CLI/dashboard payload checks: every caller goes through here,
+        # and a job stored with a blank name, an unknown type (a typo'd
+        # "heartbeet" ran an empty prompt instead of the checklist), or
+        # no work at all sits in the store looking scheduled while
+        # doing nothing useful when it fires.
+        if not isinstance(job.name, str) or not job.name.strip():
+            raise ValueError("job name must not be empty")
+        job.name = job.name.strip()
+        if job.job_type not in ("cron", "at", "heartbeat", "dreaming"):
+            raise ValueError(
+                f"unknown job type {job.job_type!r}; expected one of "
+                "cron, at, heartbeat, dreaming")
         validate_schedule(job.schedule)
+        if job.is_oneshot:
+            if job.job_type == "cron":
+                # The schedule already makes it one-shot; label it so
+                # listings don't claim a recurring cron job.
+                job.job_type = "at"
+        elif job.job_type == "at":
+            # An "at" job on a cron schedule would recur forever
+            # instead of running once.
+            raise ValueError(
+                "'at' jobs need an '@at:<ISO datetime>' schedule, "
+                f"not {job.schedule!r}")
+        if job.job_type in ("cron", "at") and not (
+                (job.prompt or "").strip()
+                or (job.command or "").strip()):
+            raise ValueError(
+                "cron/at jobs need a prompt (agent job) or a command "
+                "(shell job)")
         reason = self._command_block_reason(job.command)
         if reason is not None:
             raise ValueError(

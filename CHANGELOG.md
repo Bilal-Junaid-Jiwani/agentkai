@@ -3,6 +3,31 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.67] - 2026-12-20
+
+### Fixed
+- **The documented one-shot command failed, and the job store
+  accepted jobs that could never run as labeled.**
+  `agentkai scheduler add remind-call --at 2026-10-01T09:00
+  --prompt ...` — the exact form in `docs/scheduler.md` — died with
+  "Missing option '--schedule'" because `--schedule` was a required
+  option even when `--at` replaced it. `--schedule` is now optional
+  (exactly one of `--schedule` / `--at` is required, both together
+  is a usage error). Alongside, `Scheduler.add` — the layer every
+  caller goes through — only validated the schedule, so direct use
+  could store a blank-named job, an unknown job type (a typo'd
+  `"heartbeet"` ran an empty prompt instead of the checklist), a
+  cron/at job with no prompt or command at all, or an `"at"` job on
+  a cron schedule that would recur forever instead of running once
+  (all verified before the fix; the CLI and dashboard already
+  rejected most of these). The store now refuses those with
+  `ValueError`, stores names stripped, and labels an `@at:` schedule
+  added with the default cron type as the one-shot `at` it already
+  was. Pinned by `test_add_rejects_jobs_that_cannot_run_as_labeled`
+  and `test_cli_scheduler_add_at_without_schedule` in
+  `tests/test_scheduler.py`; `docs/scheduler.md` now states the
+  validation rule.
+
 ## [0.6.66] - 2026-12-19
 
 ### Fixed

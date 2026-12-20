@@ -47,6 +47,10 @@ an error instead of being stored as a job that could never fire. That
 includes impossible dates such as `0 0 31 2 *` (no February has a 31st);
 Feb 29 schedules are accepted and fire on leap days. The
 same validation applies to jobs created through the dashboard API.
+The store also refuses a blank job name, an unknown job type, a
+cron/at job with neither a prompt nor a command, and an `at` job on
+a cron schedule (which would recur instead of running once) — a job
+that cannot run as labeled is rejected at add time, never stored.
 
 ## Safety: unattended jobs can't ask
 
