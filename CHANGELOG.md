@@ -3,6 +3,38 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.68] - 2026-12-21
+
+### Fixed
+- **Device pairing trusted the app-supplied claim payload blindly.**
+  `claim_pairing` stored whatever JSON it was handed (all verified
+  before the fix): an `http://` `api_base` that would then receive
+  the pairing bearer token in clear text on every SMS/contacts/
+  calendar call, a base with a query/fragment/embedded credentials
+  that corrupts every path joined onto it, a capabilities map like
+  `{"contacts": "false"}` whose truthy string *granted* the
+  capability, a capabilities list that silently dropped every claimed
+  capability, blank device names, and wrong-typed fields that crashed
+  with raw sqlite/attribute errors instead of `DeviceError`. The
+  store now validates the payload before anything is stored (a
+  rejected payload does not burn the single-use code; a null optional
+  field means "absent"): `api_base` must be an `https://` URL with no
+  embedded credentials, query, or fragment, capabilities must be a
+  `{name: true/false}` object, and labels must be non-blank strings
+  (stored stripped). Rows stored before this validation are covered
+  too — a legacy `http://` base never receives the token and a
+  legacy `"false"` capability no longer grants access. Alongside:
+  the contacts search query is URL-encoded (a query containing `&`
+  or `#` used to inject extra parameters / a fragment into the app
+  call), `verify_token` fails closed on non-string input instead of
+  crashing, blank notification title/body is refused, and a pairing
+  code collision redraws instead of raising `IntegrityError`.
+  Pinned by `test_claim_rejects_unusable_device_info`,
+  `test_legacy_unsafe_rows_never_get_the_token`,
+  `test_contacts_query_is_url_encoded`, and
+  `test_device_input_validation_edges` in `tests/test_devices.py`;
+  `docs/devices.md` now states the validation rule.
+
 ## [0.6.67] - 2026-12-20
 
 ### Fixed

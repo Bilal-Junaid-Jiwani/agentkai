@@ -158,3 +158,101 @@ def test_notify_tool_queues(mgr):
 def test_hash_token_deterministic():
     assert _hash_token("x") == _hash_token("x")
     assert _hash_token("x") != _hash_token("y")
+
+
+def test_claim_rejects_unusable_device_info(mgr):
+    # The claim payload is app-supplied JSON: an http:// api_base would
+    # receive the bearer token in clear text, a query/fragment corrupts
+    # every joined path, a "false" capability string is truthy and used
+    # to grant the capability, a list silently dropped all capabilities,
+    # and a null/wrong-typed name crashed with a raw sqlite/attribute
+    # error. All must be a clean DeviceError, and a rejected payload
+    # must not burn the single-use code.
+    bad_payloads = [
+        {"api_base": "http://192.168.1.5:8080"},
+        {"api_base": "https://app.local?x=1"},
+        {"api_base": "https://app.local#frag"},
+        {"api_base": "https://user:pass@app.local"},
+        {"api_base": "app.local"},
+        {"api_base": 8443},
+        {"name": "   "},
+        {"name": 123},
+        {"device_type": ""},
+        {"capabilities": ["sms"]},
+        {"capabilities": {"sms": "false"}},
+        {"capabilities": {"sms": 1}},
+        {"capabilities": {"": True}},
+    ]
+    info = mgr.generate_pairing_code("pixel")
+    for payload in bad_payloads:
+        with pytest.raises(DeviceError):
+            mgr.claim_pairing(info["code"], payload)
+    assert mgr.list_devices() == []
+    # The code survived every rejection and still claims cleanly;
+    # null optional fields mean "absent", labels/base are normalized.
+    claimed = mgr.claim_pairing(info["code"], {
+        "name": "  pixel-8  ", "device_type": None,
+        "api_base": "https://app.local:8443/",
+        "capabilities": {"sms": True},
+    })
+    device = mgr.list_devices()[0]
+    assert device.name == "pixel-8" and device.device_type == "phone"
+    assert device.api_base == "https://app.local:8443"
+    assert mgr.verify_token(claimed["token"]).id == device.id
+    for bad_code in (None, 123456):
+        with pytest.raises(DeviceError):
+            mgr.claim_pairing(bad_code, {})
+    with pytest.raises(DeviceError):
+        mgr.claim_pairing("ABC234", "not-an-object")
+
+
+def test_legacy_unsafe_rows_never_get_the_token(mgr):
+    # Rows stored before claim-time validation: an http:// base must
+    # never receive the bearer token, and a "false" capability string
+    # must not grant the capability.
+    import json
+    import sqlite3
+
+    m2, device, token, posts, gets = _paired_with_app(mgr)
+    with sqlite3.connect(mgr.db_path) as conn:
+        conn.execute("UPDATE devices SET api_base = ? WHERE id = ?",
+                     ("http://app.local:8080", device.id))
+    legacy = m2.list_devices()[0]
+    out = m2.send_sms("+921", "hi", legacy, token)
+    assert "https" in out["ERROR"] and posts == []
+    with sqlite3.connect(mgr.db_path) as conn:
+        conn.execute(
+            "UPDATE devices SET api_base = ?, capabilities = ? "
+            "WHERE id = ?",
+            ("https://app.local:8443",
+             json.dumps({"contacts": "false"}), device.id))
+    legacy = m2.list_devices()[0]
+    out = m2.read_contacts("bilal", legacy, token)
+    assert "does not advertise" in out["ERROR"] and gets == []
+
+
+def test_contacts_query_is_url_encoded(mgr):
+    m2, device, token, _p, gets = _paired_with_app(mgr)
+    m2.read_contacts("John Doe&admin=1#frag", device, token)
+    assert gets[0][0].endswith(
+        "/agentkai/v1/contacts?q=John+Doe%26admin%3D1%23frag")
+
+
+def test_device_input_validation_edges(mgr):
+    assert mgr.verify_token(None) is None
+    assert mgr.verify_token("") is None
+    assert mgr.verify_token(123) is None
+    with pytest.raises(DeviceError):
+        mgr.generate_pairing_code("   ")
+    info = mgr.generate_pairing_code("  pixel  ")
+    assert info["name"] == "pixel"
+    claimed = mgr.claim_pairing(info["code"], {})
+    device = mgr.list_devices()[0]
+    assert device.name == "pixel"  # pairing name is the fallback label
+    for title, body in (("", "b"), ("t", "  "), (None, "b")):
+        with pytest.raises(DeviceError):
+            mgr.enqueue_notification(title, body, device.id)
+    tools = {t.name: t for t in device_tools(mgr)}
+    out = tools["device_notify"].run(title="", body="b")
+    assert out.startswith("ERROR:")
+    assert claimed["device_id"] == device.id

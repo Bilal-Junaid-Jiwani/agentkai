@@ -56,7 +56,11 @@ All calls use `Authorization: Bearer <token>`. Full contract in
 - Tokens are random 256-bit values, stored hashed. Revocation deletes the
   hash — the old token stops working immediately.
 - The agent→app channel is only as secure as your network: use HTTPS with
-  a certificate you trust, preferably your own LAN/VPN.
+  a certificate you trust, preferably your own LAN/VPN. Pairing enforces
+  this: a claim whose `api_base` is not an `https://` URL (or carries
+  embedded credentials, a query, or a fragment) is refused, as are
+  non-boolean capability values — the bearer token is never sent to a
+  plain-HTTP base, including one stored by an older version.
 - No companion app exists yet in this repo — the contract above is what
   an app must implement. Until one does, the tools honestly report
   "no paired device".

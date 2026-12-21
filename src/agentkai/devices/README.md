@@ -63,4 +63,7 @@ by AgentKai, because there isn't one.
 - Pairing codes are single-use and expire after 10 minutes.
 - The agent → app channel is only as secure as the network you run the
   app's `api_base` on: use HTTPS with a certificate you trust, preferably
-  on your own LAN/VPN.
+  on your own LAN/VPN. A claim with a non-HTTPS `api_base` (or one with
+  embedded credentials, a query, or a fragment) or non-boolean
+  capability values is refused with an error, without consuming the
+  pairing code.

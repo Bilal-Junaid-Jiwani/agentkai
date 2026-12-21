@@ -28,6 +28,7 @@ import secrets
 import sqlite3
 import string
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,60 @@ def _utcnow() -> float:
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _clean_label(value, field: str) -> str:
+    """A stored device label (name / type): a non-blank string, stripped."""
+    if not isinstance(value, str) or not value.strip():
+        raise DeviceError(f"device {field} must be a non-empty string")
+    return value.strip()
+
+
+def _clean_api_base(value) -> str:
+    """Validate a companion app's ``api_base``; "" means none registered.
+
+    The agent sends the pairing bearer token to this base, so it must be
+    an HTTPS origin (optionally with a path prefix) — plain HTTP would
+    put the token on the wire in clear text, and a query/fragment or
+    embedded credentials would corrupt every path joined onto it.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise DeviceError("device api_base must be a string")
+    base = value.strip().rstrip("/")
+    if not base:
+        return ""
+    parts = urllib.parse.urlsplit(base)
+    if (parts.scheme != "https" or not parts.netloc
+            or parts.username or parts.password
+            or parts.query or parts.fragment):
+        raise DeviceError(
+            "device api_base must be an https:// URL with no embedded "
+            "credentials, query, or fragment")
+    return base
+
+
+def _clean_capabilities(value) -> dict:
+    """Capabilities are a {name: bool} map — nothing truthy-but-not-true.
+
+    A JSON ``"false"`` string or a list used to be stored as-is: the
+    string then *granted* the capability (non-empty strings are truthy)
+    and the list silently dropped every capability the app claimed.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise DeviceError("device capabilities must be an object")
+    caps = {}
+    for key, flag in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise DeviceError("capability names must be non-empty strings")
+        if not isinstance(flag, bool):
+            raise DeviceError(
+                f"capability {key!r} must be true or false")
+        caps[key.strip()] = flag
+    return caps
 
 
 def _http_post(url: str, payload: dict, token: str, timeout: int = 20) -> dict:
@@ -146,16 +201,26 @@ class DeviceManager:
 
     def generate_pairing_code(self, name: str = "phone") -> dict:
         """Create a short pairing code for a new device (valid 10 min)."""
-        code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(6))
+        name = _clean_label(name, "name")
         now = _utcnow()
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO pairing_codes (code, name, created_at, "
-                "expires_at, status) VALUES (?, ?, ?, ?, 'pending')",
-                (code, name, now, now + PAIRING_TTL_SECONDS),
-            )
-        return {"code": code, "name": name,
-                "expires_in_seconds": PAIRING_TTL_SECONDS}
+        # A collision with a still-stored code is rare but must not crash
+        # pairing with a raw IntegrityError; just draw another code.
+        for _attempt in range(10):
+            code = "".join(secrets.choice(_CODE_ALPHABET)
+                           for _ in range(6))
+            try:
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT INTO pairing_codes (code, name, "
+                        "created_at, expires_at, status) "
+                        "VALUES (?, ?, ?, ?, 'pending')",
+                        (code, name, now, now + PAIRING_TTL_SECONDS),
+                    )
+            except sqlite3.IntegrityError:
+                continue
+            return {"code": code, "name": name,
+                    "expires_in_seconds": PAIRING_TTL_SECONDS}
+        raise DeviceError("could not allocate a pairing code")
 
     def claim_pairing(self, code: str, device_info: dict) -> dict:
         """Complete pairing from the companion app side. Returns a token.
@@ -164,6 +229,12 @@ class DeviceManager:
         ``api_base`` (the app's own HTTPS base URL), and ``capabilities``
         ({"sms": bool, "contacts": bool, "calendar": bool, "push": bool}).
         """
+        if not isinstance(code, str):
+            raise DeviceError("pairing code must be a string")
+        if device_info is None:
+            device_info = {}
+        if not isinstance(device_info, dict):
+            raise DeviceError("device info must be an object")
         code = code.strip().upper()
         now = _utcnow()
         with self._connect() as conn:
@@ -176,17 +247,26 @@ class DeviceManager:
                 raise DeviceError("pairing code already used")
             if row["expires_at"] < now:
                 raise DeviceError("pairing code expired")
+            # Validate the app-supplied fields before storing anything
+            # (and before the code is marked claimed, so a rejected
+            # payload does not burn the single-use code): a null field
+            # means "absent", anything else must be usable as labeled.
+            name = device_info.get("name")
+            name = (row["name"] if name is None
+                    else _clean_label(name, "name"))
+            device_type = device_info.get("device_type")
+            device_type = ("phone" if device_type is None
+                           else _clean_label(device_type, "device_type"))
+            api_base = _clean_api_base(device_info.get("api_base", ""))
+            capabilities = _clean_capabilities(
+                device_info.get("capabilities", {}))
             token = secrets.token_urlsafe(32)
             cur = conn.execute(
                 "INSERT INTO devices (name, device_type, paired_at, "
                 "last_seen, api_base, capabilities, token_hash) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (device_info.get("name", row["name"]),
-                 device_info.get("device_type", "phone"),
-                 now, now,
-                 device_info.get("api_base", ""),
-                 json.dumps(device_info.get("capabilities", {})),
-                 _hash_token(token)),
+                (name, device_type, now, now, api_base,
+                 json.dumps(capabilities), _hash_token(token)),
             )
             conn.execute(
                 "UPDATE pairing_codes SET status = 'claimed' WHERE code = ?",
@@ -235,6 +315,8 @@ class DeviceManager:
 
     def verify_token(self, token: str) -> Device | None:
         """Verify a bearer token presented by the companion app."""
+        if not isinstance(token, str) or not token:
+            return None
         digest = _hash_token(token)
         with self._connect() as conn:
             row = conn.execute(
@@ -257,6 +339,10 @@ class DeviceManager:
     def enqueue_notification(self, title: str, body: str,
                              device_id: int | None = None) -> int:
         """Queue a push notification for a device (or all paired devices)."""
+        if (not isinstance(title, str) or not title.strip()
+                or not isinstance(body, str) or not body.strip()):
+            raise DeviceError(
+                "notification title and body must both be non-empty")
         if device_id is not None and self.get_device(device_id) is None:
             raise DeviceError(f"no paired device with id {device_id}")
         with self._connect() as conn:
@@ -295,7 +381,16 @@ class DeviceManager:
                 f"registered (api_base empty). The AgentKai companion app "
                 f"must be installed and paired to use '{capability}'. "
                 f"See src/agentkai/devices/README.md.")}
-        if not device.capabilities.get(capability, False):
+        try:
+            api_base = _clean_api_base(device.api_base)
+        except DeviceError:
+            # A row stored before claim-time validation (e.g. an http://
+            # base): never send the bearer token to it.
+            return {"ERROR": (
+                f"device {device.name!r} has an api_base that is not a "
+                f"valid https:// URL; re-pair it before using "
+                f"'{capability}'.")}
+        if device.capabilities.get(capability) is not True:
             return {"ERROR": (
                 f"device {device.name!r} does not advertise the "
                 f"'{capability}' capability.")}
@@ -308,7 +403,7 @@ class DeviceManager:
                 "a device token is required to call the companion app; "
                 "it was shown once at pairing time and is not stored "
                 "server-side.")}
-        url = device.api_base.rstrip("/") + path
+        url = api_base + path
         try:
             if payload is None:
                 return self._get(url, token)
@@ -320,7 +415,8 @@ class DeviceManager:
                  device: Device | None = None, token: str | None = None) -> dict:
         """Ask the companion app to send an SMS. High risk: goes via gate."""
         device = device or self.resolve_device()
-        if not to.strip() or not body.strip():
+        if (not isinstance(to, str) or not to.strip()
+                or not isinstance(body, str) or not body.strip()):
             return "ERROR: 'to' and 'body' must both be non-empty"
         return self._call_app(device, "/agentkai/v1/sms",
                               {"to": to, "body": body}, "sms", token)
@@ -330,7 +426,8 @@ class DeviceManager:
                       token: str | None = None) -> dict:
         """Read contacts from the companion app (read-only)."""
         device = device or self.resolve_device()
-        q = "?q=" + query if query else ""
+        q = ("?" + urllib.parse.urlencode({"q": query})
+             if query else "")
         return self._call_app(device, f"/agentkai/v1/contacts{q}",
                               None, "contacts", token)
 
@@ -355,7 +452,10 @@ def device_tools(manager: DeviceManager | None = None) -> list[Tool]:
             d = mgr.resolve_device(device or None)
         except DeviceError as exc:
             return f"ERROR: {exc}"
-        nid = mgr.enqueue_notification(title, body, d.id)
+        try:
+            nid = mgr.enqueue_notification(title, body, d.id)
+        except DeviceError as exc:
+            return f"ERROR: {exc}"
         return {"ok": True, "notification_id": nid, "device": d.name,
                 "note": "queued; the companion app delivers it on next poll"}
 
