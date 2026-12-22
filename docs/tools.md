@@ -118,7 +118,13 @@ in `~/.agentkai/mcp.json`:
 On startup the agent connects every configured server (stdio or SSE),
 lists its tools, and exposes them as `mcp_<server>_<tool>`. A server that
 fails to start is skipped with a warning — one bad server can't take down
-the agent.
+the agent. Config is validated before anything spawns: `command` (a
+program name or argv list) plus optional `args` form the stdio argv,
+`env` must be an object of strings, `timeout` a positive number of
+seconds, an SSE `url` must be http(s) without embedded credentials, and
+`tools_allowlist` must be a list of exact tool names (a bare string is
+refused, never substring-matched). A server that returns a malformed
+`tools/list` or `tools/call` payload is skipped the same way.
 
 ## Writing your own tool
 

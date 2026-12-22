@@ -3,6 +3,43 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.69] - 2026-12-22
+
+### Fixed
+- **The documented MCP config form dropped its args, a string
+  allowlist granted unlisted tools, and one bad server could take
+  down the agent.** `docs/tools.md` shows
+  `{"command": "python", "args": ["-m", "my_mcp_server"]}`, but
+  `_build_transport` never read `args`, so the server launched as a
+  bare `python` and the handshake timed out. Alongside (all verified
+  before the fix): `tools_allowlist: "read"` matched tool names by
+  substring, so it also granted a tool named `ead`; a malformed
+  `tools/list` / `tools/call` payload (a list instead of an object, a
+  string `content`, a numeric tool name) crashed with raw
+  `AttributeError` or silently returned empty text; a sloppy
+  `"isError": "false"` marked a successful call as failed; and a
+  single bad entry in `mcp.json` — a non-numeric or negative
+  `timeout`, `env` as a list, `command` as a dict or list of ints, an
+  SSE `url` that was not http(s) — raised raw
+  `ValueError`/`TypeError`/`AttributeError` out of
+  `connect_configured`, contradicting its "one bad server can't take
+  down the agent" contract (a failed handshake also leaked the
+  spawned process). Config and server payloads are now validated at
+  the layer every caller goes through: `command` + `args` form the
+  argv, the allowlist must be a list of exact tool names, timeouts
+  must be positive finite numbers, SSE URLs must be http(s) without
+  embedded credentials, malformed payloads raise `MCPError` (so that
+  one server is skipped with a warning), only a real JSON `true`
+  `isError` fails a call, and a failed connect closes its transport.
+  Pinned by `test_documented_command_plus_args_form_reaches_argv`,
+  `test_allowlist_is_exact_never_substring`,
+  `test_malformed_server_payloads_raise_mcperror_not_attributeerror`,
+  `test_iserror_string_false_does_not_fail_a_good_call`,
+  `test_rpc_error_and_missing_result_are_mcperror`,
+  `test_one_bad_configured_server_is_skipped_not_fatal`, and
+  `test_client_rejects_unusable_timeout` in `tests/test_mcp.py`;
+  `docs/tools.md` now states the validation rule.
+
 ## [0.6.68] - 2026-12-21
 
 ### Fixed
