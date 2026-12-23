@@ -3,6 +3,35 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.70] - 2026-12-23
+
+### Fixed
+- **A sloppy `config.yaml` crashed the agent, and a string fallback
+  chain retried single-letter "models".** `ProviderConfig.load`
+  trusted the YAML shape blindly (all verified before the fix): a
+  top-level list, `providers:` as a list, `ollama:` as a bare URL
+  string, or `models:` as a scalar raised raw
+  `AttributeError`/`TypeError` out of `load()`; a numeric `api_key`
+  or Ollama `base_url` (unquoted YAML) crashed later in `apply()`
+  when exported into the environment; `aliases:` as a string or
+  `fallbacks:` as a list crashed `resolve_model`/`resolve_fallbacks`
+  downstream; a numeric alias target resolved to the integer `123`
+  as the "model"; a `WorkHorse:` custom alias was unreachable
+  because lookup lowercases but storage didn't; and
+  `fallbacks: {claude: gemini}` iterated the string, so the fallback
+  chain was the models `g`, `e`, `m`, `i`, `n`, `i`. Config is now
+  validated at the layer every caller goes through: malformed
+  sections degrade to defaults instead of crashing, keys and the
+  Ollama base URL must be usable strings (http(s), no embedded
+  credentials/query/fragment), alias names are stored
+  stripped/lowercased, a string fallback means a one-model chain,
+  and the primary model plus duplicates are dropped from fallback
+  chains so a failed model is never retried as its own fallback.
+  Pinned by `test_malformed_config_yaml_degrades_to_defaults` and
+  `test_config_alias_case_and_string_fallback_chain` in
+  `tests/test_core.py`; `docs/models.md` now states the validation
+  rule.
+
 ## [0.6.69] - 2026-12-22
 
 ### Fixed

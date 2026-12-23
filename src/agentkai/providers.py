@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
+from urllib.parse import urlsplit
+
 import litellm
 import yaml
 
@@ -62,29 +64,100 @@ DEFAULT_FALLBACKS: dict[str, list[str]] = {
 }
 
 
+def _clean_aliases(raw) -> dict[str, str]:
+    """Only usable alias entries: non-blank string name -> model string.
+
+    Alias names are stored stripped/lowercased because lookup lowercases
+    too — a ``WorkHorse:`` entry in config.yaml used to be unreachable.
+    Anything else (a string/list where the mapping belongs, a numeric
+    model from unquoted YAML) is dropped, never crashed on.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for alias, model in raw.items():
+        if isinstance(alias, str) and isinstance(model, str) \
+                and alias.strip() and model.strip():
+            out[alias.strip().lower()] = model.strip()
+    return out
+
+
+def _clean_fallbacks(raw) -> dict[str, list[str]]:
+    """Only usable fallback entries: alias -> list of model names.
+
+    A single string (``claude: gemini``) means a one-model chain — it
+    used to be iterated character by character, so the "fallbacks"
+    were the models ``g``, ``e``, ``m``, ``i``, ``n``, ``i``.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for alias, chain in raw.items():
+        if not isinstance(alias, str) or not alias.strip():
+            continue
+        if isinstance(chain, str):
+            chain = [chain]
+        if not isinstance(chain, (list, tuple)):
+            continue
+        models = [m.strip() for m in chain
+                  if isinstance(m, str) and m.strip()]
+        out[alias.strip().lower()] = models
+    return out
+
+
+def _clean_ollama_base_url(raw) -> str | None:
+    """A usable Ollama base URL, or None (caller keeps the default).
+
+    Must be http(s) with a host and no embedded credentials, query, or
+    fragment — those corrupt every path LiteLLM joins onto the base.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    url = raw.strip()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname \
+            or parts.username or parts.password \
+            or parts.query or parts.fragment:
+        return None
+    return url
+
+
 def resolve_model(name: str, extra_aliases: dict[str, str] | None = None) -> str:
     """Resolve a user-supplied model name: alias -> LiteLLM model string.
 
     Unknown names pass through unchanged (LiteLLM routes by prefix), so
     ``ollama/llama3.1`` or ``openrouter/...`` work without configuration.
     """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("model name must be a non-empty string")
     aliases = dict(ALIASES)
-    if extra_aliases:
-        aliases.update(extra_aliases)
-    key = name.strip().lower()
-    return aliases.get(key, name)
+    aliases.update(_clean_aliases(extra_aliases))
+    return aliases.get(name.strip().lower(), name.strip())
 
 
 def resolve_fallbacks(name: str,
                       extra_aliases: dict[str, str] | None = None,
                       config_fallbacks: dict[str, list[str]] | None = None
                       ) -> list[str]:
-    """Ordered LiteLLM model strings to try after the primary fails."""
-    key = name.strip().lower()
+    """Ordered LiteLLM model strings to try after the primary fails.
+
+    The primary itself and duplicates are dropped: retrying the model
+    that just failed (or the same fallback twice) only burns the call.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("model name must be a non-empty string")
     table = dict(DEFAULT_FALLBACKS)
-    if config_fallbacks:
-        table.update(config_fallbacks)
-    return [resolve_model(a, extra_aliases) for a in table.get(key, [])]
+    table.update(_clean_fallbacks(config_fallbacks))
+    primary = resolve_model(name, extra_aliases)
+    out: list[str] = []
+    for alias in table.get(name.strip().lower(), []):
+        model = resolve_model(alias, extra_aliases)
+        if model != primary and model not in out:
+            out.append(model)
+    return out
 
 
 # -- BYOK config ------------------------------------------------------------
@@ -115,22 +188,39 @@ class ProviderConfig:
                 data = yaml.safe_load(p.read_text()) or {}
             except Exception:
                 data = {}
-            providers = data.get("providers", {}) or {}
-            if "ollama" in providers:
-                cfg.ollama_base_url = providers["ollama"].get(
-                    "base_url", cfg.ollama_base_url)
+            # A malformed config must degrade to defaults, never crash
+            # the agent: every section is shape-checked before use (a
+            # top-level list, `providers:` as a list, `ollama:` as a
+            # bare URL string, a numeric api_key from unquoted YAML —
+            # all used to raise raw AttributeError/TypeError here or
+            # downstream in apply()/resolve_*).
+            if not isinstance(data, dict):
+                data = {}
+            providers = data.get("providers")
+            if not isinstance(providers, dict):
+                providers = {}
+            ollama = providers.get("ollama")
+            if isinstance(ollama, dict):
+                base_url = _clean_ollama_base_url(ollama.get("base_url"))
+                if base_url:
+                    cfg.ollama_base_url = base_url
             for provider, spec in providers.items():
-                if not isinstance(spec, dict):
+                if not isinstance(provider, str) \
+                        or not isinstance(spec, dict):
                     continue
                 env_var = spec.get("api_key_env")
-                if env_var and provider not in cfg.keys \
-                        and os.environ.get(env_var):
-                    cfg.keys[provider] = os.environ[env_var]
-                if spec.get("api_key") and provider not in cfg.keys:
-                    cfg.keys[provider] = spec["api_key"]
-            models = data.get("models", {}) or {}
-            cfg.extra_aliases = models.get("aliases", {}) or {}
-            cfg.fallbacks = data.get("fallbacks", {}) or {}
+                if isinstance(env_var, str) and env_var.strip() \
+                        and provider not in cfg.keys \
+                        and os.environ.get(env_var.strip()):
+                    cfg.keys[provider] = os.environ[env_var.strip()]
+                api_key = spec.get("api_key")
+                if isinstance(api_key, str) and api_key.strip() \
+                        and provider not in cfg.keys:
+                    cfg.keys[provider] = api_key.strip()
+            models = data.get("models")
+            if isinstance(models, dict):
+                cfg.extra_aliases = _clean_aliases(models.get("aliases"))
+            cfg.fallbacks = _clean_fallbacks(data.get("fallbacks"))
         return cfg
 
     def apply(self) -> None:
@@ -139,23 +229,34 @@ class ProviderConfig:
         Only sets variables that are not already set — explicit env wins.
         Never prints key values.
         """
-        for provider, key in self.keys.items():
+        keys = self.keys if isinstance(self.keys, dict) else {}
+        for provider, key in keys.items():
             env_var = KEY_ENV.get(provider)
-            if env_var and key and not os.environ.get(env_var):
-                os.environ[env_var] = key
-        # LiteLLM reads the Ollama host from OLLAMA_API_BASE.
-        os.environ.setdefault("OLLAMA_API_BASE", self.ollama_base_url)
+            if env_var and isinstance(key, str) and key.strip() \
+                    and not os.environ.get(env_var):
+                os.environ[env_var] = key.strip()
+        # LiteLLM reads the Ollama host from OLLAMA_API_BASE. An
+        # unusable base (manually constructed config) falls back to
+        # the default instead of exporting garbage into the env.
+        os.environ.setdefault(
+            "OLLAMA_API_BASE",
+            _clean_ollama_base_url(self.ollama_base_url)
+            or "http://localhost:11434")
 
     def key_status(self) -> dict[str, str]:
         """Safe display: "set"/"missing" per provider — never the value."""
-        return {p: ("set" if p in self.keys else "missing")
+        keys = self.keys if isinstance(self.keys, dict) else {}
+        return {p: ("set" if isinstance(keys.get(p), str)
+                    and keys[p].strip() else "missing")
                 for p in KEY_ENV}
 
     def redacted(self) -> dict:
         """Config safe to log or show in the dashboard."""
         return {"keys": self.key_status(),
-                "ollama_base_url": self.ollama_base_url,
-                "aliases": {**ALIASES, **self.extra_aliases}}
+                "ollama_base_url": _clean_ollama_base_url(
+                    self.ollama_base_url) or "http://localhost:11434",
+                "aliases": {**ALIASES,
+                            **_clean_aliases(self.extra_aliases)}}
 
 
 # -- capabilities ------------------------------------------------------------

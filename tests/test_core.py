@@ -16,6 +16,7 @@ from agentkai.permissions import Action, PermissionGate
 from agentkai.providers import (
     LLMClient,
     LLMMessage,
+    ProviderConfig,
     ToolCall,
     normalize_tool_calls,
     resolve_fallbacks,
@@ -514,6 +515,82 @@ def test_alias_fallbacks():
 
 def test_custom_aliases_override():
     assert resolve_model("work", {"work": "openai/gpt-4o"}) == "openai/gpt-4o"
+
+
+def test_malformed_config_yaml_degrades_to_defaults(tmp_path, monkeypatch):
+    """A sloppy config.yaml must never crash the agent (verified bugs:
+    top-level list / providers list / ollama scalar / models scalar
+    raised AttributeError/TypeError in load(); a numeric api_key or
+    base_url crashed apply(); a string aliases/fallbacks section
+    crashed resolve_* downstream)."""
+    for var in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+                "OPENAI_API_KEY", "ZHIPUAI_API_KEY", "OLLAMA_API_BASE"):
+        monkeypatch.delenv(var, raising=False)
+    bad_configs = [
+        "- a\n- b\n",
+        "providers: [ollama]\n",
+        "providers:\n  ollama: http://localhost:11434\n",
+        "providers:\n  ollama:\n    base_url: 11434\n",
+        "providers:\n  ollama:\n    base_url: ftp://example.com\n",
+        "providers:\n  ollama:\n    base_url: http://user:pw@localhost:11434\n",
+        "providers:\n  anthropic:\n    api_key: 12345\n",
+        "providers:\n  anthropic:\n    api_key_env: 12345\n",
+        "models: claude\n",
+        "models:\n  aliases: workhorse\n",
+        "models:\n  aliases:\n    work: 123\n",
+        "fallbacks: [gemini]\n",
+    ]
+    for text in bad_configs:
+        path = tmp_path / "config.yaml"
+        path.write_text(text, encoding="utf-8")
+        cfg = ProviderConfig.load(path)  # must not raise
+        cfg.apply()  # must not raise / export garbage
+        assert cfg.ollama_base_url == "http://localhost:11434"
+        assert cfg.extra_aliases == {}
+        assert cfg.key_status()["anthropic"] == "missing"
+        assert resolve_model("claude", cfg.extra_aliases) == \
+            "anthropic/claude-sonnet-4-6"
+        assert resolve_fallbacks("claude", cfg.extra_aliases,
+                                 cfg.fallbacks)
+        assert cfg.redacted()["aliases"]["claude"] == \
+            "anthropic/claude-sonnet-4-6"
+
+
+def test_config_alias_case_and_string_fallback_chain(tmp_path, monkeypatch):
+    """`WorkHorse:` was unreachable (lookup lowercases) and
+    `fallbacks: {claude: gemini}` iterated the string, yielding the
+    fallback models 'g','e','m','i','n','i'."""
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "providers:\n"
+        "  ollama:\n"
+        "    base_url: http://192.168.1.10:11434\n"
+        "models:\n"
+        "  aliases:\n"
+        "    WorkHorse: anthropic/claude-sonnet-4-6\n"
+        "fallbacks:\n"
+        "  claude: gemini\n"
+        "  workhorse: [workhorse, gpt, gpt]\n",
+        encoding="utf-8")
+    cfg = ProviderConfig.load(path)
+    assert cfg.ollama_base_url == "http://192.168.1.10:11434"
+    assert resolve_model("workhorse", cfg.extra_aliases) == \
+        "anthropic/claude-sonnet-4-6"
+    assert resolve_fallbacks("claude", cfg.extra_aliases,
+                             cfg.fallbacks) == ["gemini/gemini-2.5-flash"]
+    # no self-retry, no duplicate fallback calls
+    assert resolve_fallbacks("workhorse", cfg.extra_aliases,
+                             cfg.fallbacks) == ["gpt-4o"]
+    # direct callers with sloppy dicts get the same protection
+    assert resolve_model("work", {"Work": "openai/gpt-4o", "x": 1}) == \
+        "openai/gpt-4o"
+    assert resolve_fallbacks("claude", None, {"claude": "gemini"}) == \
+        ["gemini/gemini-2.5-flash"]
+    with pytest.raises(ValueError):
+        resolve_model("  ")
+    with pytest.raises(ValueError):
+        resolve_model(None)
 
 
 class _TextChunk:

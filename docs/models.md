@@ -52,6 +52,15 @@ Environment always wins over the file. Keys are **never printed or logged** —
 `agentkai models` shows only `set` / `missing` per provider. See
 [privacy.md](privacy.md).
 
+A malformed `config.yaml` degrades to defaults instead of crashing the
+agent: sections with the wrong shape (a list where a mapping belongs, a
+numeric `api_key`/`base_url` from unquoted YAML, an Ollama `base_url`
+that isn't an http(s) URL without embedded credentials/query/fragment)
+are ignored, alias names match case-insensitively, and a fallback chain
+written as a single string (`claude: gemini`) means a one-model chain.
+The primary model and duplicates are dropped from fallback chains, so a
+failed model is never retried as its own fallback.
+
 ## Fallbacks
 
 Each alias has a fallback chain: if the primary model errors (rate limit,
