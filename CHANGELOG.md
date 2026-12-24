@@ -3,6 +3,43 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.71] - 2026-12-24
+
+### Fixed
+- **A sloppy `channels.yaml` granted strangers by substring, locked
+  the owner out, or crashed the gateway — and one malformed chat
+  payload poisoned its whole poll batch.** The gateway trusted the
+  YAML shape blindly (all verified before the fix): `allowlist:
+  "123456"` was membership-tested as a string, so peers `"123"` and
+  even `"2"` were allowed to talk to the agent; unquoted numeric ids
+  (`allowlist: [123456]`, `owner_peer: 123456`) never matched the
+  string peer id channels report, locking the owner out of their own
+  bot; a top-level list/string, `channels:` as a list, a channel as a
+  bare string, or unparseable YAML raised raw
+  `AttributeError`/parser errors at startup; `identity_links: {me:
+  "telegram:123456"}` iterated the string and linked the single
+  letters `t`, `e`, `l`, ... as sender keys; `approval_timeout: soon`
+  crashed `Gateway`, a negative timeout denied every approval
+  instantly, and `inf` hung an approval forever; and `enabled:
+  "false"` (quoted) is truthy in Python, switching a channel on.
+  Alongside, one malformed Telegram update (non-dict entry, string
+  `update_id`, message/chat/from as strings, numeric text, non-numeric
+  date) or WhatsApp sidecar event (non-dict entry, string `ts`) raised
+  before the poll offset/watermark advanced, so the same batch crashed
+  every poll and no later message ever arrived. Config is now
+  validated at the layer every caller goes through
+  (`normalize_config`, used by the file loader, `Gateway`, and the
+  channel builder): allowlists are exact peer ids (a bare string/int
+  is one peer), numeric ids match their string form, only a real
+  `true` enables a channel, identity links are whole sender keys,
+  timeouts must be positive and finite, malformed files degrade to
+  the deny-all defaults, and malformed inbound payloads are skipped
+  or degraded instead of poisoning the batch. Pinned by
+  `test_malformed_channels_yaml_degrades_to_deny_all` and
+  `test_malformed_channel_payloads_do_not_poison_the_batch` in
+  `tests/test_channels.py`; `docs/channels.md` and the channels README
+  now state the validation rule.
+
 ## [0.6.70] - 2026-12-23
 
 ### Fixed

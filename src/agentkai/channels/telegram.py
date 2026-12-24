@@ -52,8 +52,9 @@ class TelegramChannel(Channel):
         resp = httpx.post(url, json=params, timeout=self.http_timeout)
         resp.raise_for_status()
         data = resp.json()
-        if not data.get("ok"):
-            raise RuntimeError(f"Telegram API error: {data}")
+        if not isinstance(data, dict) or not data.get("ok") \
+                or "result" not in data:
+            raise RuntimeError("Telegram API error: malformed response")
         return data["result"]
 
     def _fetch_updates(self) -> list[dict]:
@@ -83,9 +84,22 @@ class TelegramChannel(Channel):
     # -- polling -------------------------------------------------------------
 
     def poll_once(self) -> None:
-        """Fetch and dispatch one batch of updates (used by start + tests)."""
-        for update in self._fetch_updates():
-            self._offset = max(self._offset, update.get("update_id", 0) + 1)
+        """Fetch and dispatch one batch of updates (used by start + tests).
+
+        One malformed update must not poison the batch: before this, a
+        non-dict update or a string ``update_id`` raised before the
+        offset advanced, so the same batch was re-fetched (and crashed)
+        forever and no later message ever arrived.
+        """
+        updates = self._fetch_updates()
+        if not isinstance(updates, list):
+            return
+        for update in updates:
+            if not isinstance(update, dict):
+                continue
+            update_id = update.get("update_id")
+            if isinstance(update_id, int) and not isinstance(update_id, bool):
+                self._offset = max(self._offset, update_id + 1)
             msg = self._parse(update)
             if msg is not None and self.on_message is not None:
                 self.on_message(msg)
@@ -103,19 +117,41 @@ class TelegramChannel(Channel):
 
     @staticmethod
     def _parse(update: dict) -> InboundMessage | None:
-        """Normalize a getUpdates entry to InboundMessage (text only)."""
-        message = update.get("message") or update.get("edited_message") or {}
+        """Normalize a getUpdates entry to InboundMessage (text only).
+
+        Malformed shapes (message/chat/from as strings, numeric text, a
+        non-numeric date) are ignored or degraded, never raised.
+        """
+        if not isinstance(update, dict):
+            return None
+        message = update.get("message") or update.get("edited_message")
+        if not isinstance(message, dict):
+            return None
         text = message.get("text")
-        if not text:
+        if not isinstance(text, str) or not text:
             return None  # stickers/photos/etc. are ignored, not errors
-        chat = message.get("chat", {})
-        frm = message.get("from", {})
-        name = frm.get("username") or frm.get("first_name")
+        chat = message.get("chat")
+        chat_id = chat.get("id") if isinstance(chat, dict) else None
+        if isinstance(chat_id, bool) or not isinstance(chat_id, (int, str)) \
+                or not str(chat_id).strip():
+            return None  # no peer to allowlist-check or reply to
+        frm = message.get("from")
+        name = None
+        if isinstance(frm, dict):
+            for key in ("username", "first_name"):
+                if isinstance(frm.get(key), str) and frm[key]:
+                    name = frm[key]
+                    break
+        date = message.get("date", 0)
+        timestamp = float(date) if isinstance(date, (int, float)) \
+            and not isinstance(date, bool) else 0.0
+        message_id = message.get("message_id", "")
         return InboundMessage(
             channel="telegram",
-            peer_id=str(chat.get("id", "")),
+            peer_id=str(chat_id).strip(),
             peer_name=name,
             text=text,
-            message_id=str(message.get("message_id", "")),
-            timestamp=float(message.get("date", 0)),
+            message_id=str(message_id) if isinstance(
+                message_id, (int, str)) else "",
+            timestamp=timestamp,
         )

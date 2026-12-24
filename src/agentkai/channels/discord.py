@@ -100,16 +100,24 @@ class DiscordChannel(Channel):
 
     def on_discord_message(self, message) -> None:
         """Normalize a discord message and route it. Public for tests."""
-        text = getattr(message, "content", "") or ""
-        if not text.strip():
+        text = getattr(message, "content", "")
+        if not isinstance(text, str) or not text.strip():
             return
-        author = message.author
+        author = getattr(message, "author", None)
+        author_id = getattr(author, "id", "")
+        if isinstance(author_id, bool) \
+                or not isinstance(author_id, (int, str)) \
+                or not str(author_id).strip():
+            return  # no peer to allowlist-check or reply to
+        name = getattr(author, "name", None)
+        message_id = getattr(message, "id", "")
         msg = InboundMessage(
             channel="discord",
-            peer_id=str(getattr(author, "id", "")),
-            peer_name=getattr(author, "name", None),
+            peer_id=str(author_id).strip(),
+            peer_name=name if isinstance(name, str) and name else None,
             text=text,
-            message_id=str(getattr(message, "id", "")),
+            message_id=str(message_id) if isinstance(
+                message_id, (int, str)) else "",
             timestamp=0.0,
         )
         if self.on_message is not None:

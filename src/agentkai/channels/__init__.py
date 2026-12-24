@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 from .core import (Channel, Gateway, InboundMessage, SessionStore,
-                   load_config, split_text, write_example_config)
+                   load_config, normalize_config, split_text,
+                   write_example_config)
 
 __all__ = [
     "Channel", "Gateway", "InboundMessage", "SessionStore", "load_config",
@@ -21,13 +22,18 @@ __all__ = [
 
 def _secret(cfg: dict, key: str, env_name: str) -> str:
     """Read a credential from config or env. Never logged by callers."""
-    return str(cfg.get(key) or os.environ.get(env_name, "") or "")
+    value = cfg.get(key)
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(env_name, str) and env_name:
+        return os.environ.get(env_name, "") or ""
+    return ""
 
 
 def build_channels(config: dict) -> dict[str, Channel]:
     """Instantiate every enabled channel from the config dict."""
     channels: dict[str, Channel] = {}
-    chan_cfg = config.get("channels") or {}
+    chan_cfg = normalize_config(config)["channels"]
 
     tg = chan_cfg.get("telegram", {})
     if tg.get("enabled"):

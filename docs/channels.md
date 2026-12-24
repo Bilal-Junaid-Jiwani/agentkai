@@ -50,6 +50,12 @@ channels:
   is an empty (deny-all) allowlist on every channel.
 - **owner_peer**: the owner's id on that channel. Only the owner can
   answer approval requests.
+- Config is validated on load: allowlist/owner ids match **exactly**
+  (never by substring), unquoted numeric ids (`allowlist: [123456]`)
+  match the string peer id channels report, a bare-string allowlist is
+  one peer, only a real `true` enables a channel, and a malformed file
+  or bad `approval_timeout` degrades to the deny-all defaults instead
+  of crashing the gateway.
 - Tokens come from the environment (`token_env`) or `token:` in the file.
   Prefer the environment; never commit the file.
 

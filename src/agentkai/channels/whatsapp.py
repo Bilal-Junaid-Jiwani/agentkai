@@ -82,7 +82,8 @@ class WhatsAppBridge(Channel):
                          timeout=self.http_timeout)
         resp.raise_for_status()
         data = resp.json()
-        return data.get("events", [])
+        events = data.get("events", []) if isinstance(data, dict) else []
+        return events if isinstance(events, list) else []
 
     def _deliver(self, to: str, text: str) -> None:
         resp = httpx.post(f"{self.sidecar_url}/send",
@@ -90,15 +91,27 @@ class WhatsAppBridge(Channel):
                           timeout=self.http_timeout)
         resp.raise_for_status()
         data = resp.json()
-        if not data.get("ok"):
-            raise RuntimeError(f"sidecar send failed: {data}")
+        if not isinstance(data, dict) or not data.get("ok"):
+            raise RuntimeError("sidecar send failed: malformed response")
 
     # -- polling ---------------------------------------------------------------
 
     def poll_once(self) -> None:
-        """Fetch and dispatch one batch of sidecar events (tests use this)."""
-        for ev in self._fetch_events():
-            ev_id = str(ev.get("id", ""))
+        """Fetch and dispatch one batch of sidecar events (tests use this).
+
+        One malformed event must not poison the batch: before this, a
+        non-dict event or a string ``ts`` raised before the watermark
+        advanced, so the same batch crashed every poll forever.
+        """
+        events = self._fetch_events()
+        if not isinstance(events, list):
+            return
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            raw_id = ev.get("id", "")
+            ev_id = str(raw_id) if isinstance(raw_id, (int, str)) \
+                and not isinstance(raw_id, bool) else ""
             if ev_id and ev_id in self._seen:
                 continue
             if ev_id:
@@ -106,7 +119,9 @@ class WhatsAppBridge(Channel):
                 self._seen_order.append(ev_id)
                 while len(self._seen_order) > SEEN_CAP:
                     self._seen.discard(self._seen_order.popleft())
-            self._since = max(self._since, float(ev.get("ts", self._since)))
+            ts = ev.get("ts")
+            if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                self._since = max(self._since, float(ts))
             msg = self._parse(ev)
             if msg is not None and self.on_message is not None:
                 self.on_message(msg)
@@ -122,16 +137,27 @@ class WhatsAppBridge(Channel):
 
     @staticmethod
     def _parse(ev: dict) -> InboundMessage | None:
-        text = ev.get("text")
-        if not text:
+        if not isinstance(ev, dict):
             return None
+        text = ev.get("text")
+        sender = ev.get("from", "")
+        if not isinstance(text, str) or not text:
+            return None
+        if isinstance(sender, bool) or not isinstance(sender, (int, str)) \
+                or not str(sender).strip():
+            return None  # no peer to allowlist-check or reply to
+        name = ev.get("name")
+        ts = ev.get("ts", 0)
+        raw_id = ev.get("id", "")
         return InboundMessage(
             channel="whatsapp",
-            peer_id=str(ev.get("from", "")),
-            peer_name=ev.get("name"),
+            peer_id=str(sender).strip(),
+            peer_name=name if isinstance(name, str) and name else None,
             text=text,
-            message_id=str(ev.get("id", "")),
-            timestamp=float(ev.get("ts", 0)),
+            message_id=str(raw_id) if isinstance(raw_id, (int, str))
+            and not isinstance(raw_id, bool) else "",
+            timestamp=float(ts) if isinstance(ts, (int, float))
+            and not isinstance(ts, bool) else 0.0,
         )
 
     def health(self) -> dict:

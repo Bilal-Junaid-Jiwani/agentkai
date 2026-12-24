@@ -12,6 +12,7 @@ WebChat, WhatsApp bridge) and routes inbound messages to agent sessions:
 """
 from __future__ import annotations
 
+import math
 import re
 import secrets
 import sqlite3
@@ -23,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 from ..events import EventLog
 from ..permissions import Action, PermissionGate
@@ -215,26 +217,174 @@ def _default_config() -> dict:
     }
 
 
-def load_config(path: str | Path | None = None) -> dict:
-    """Load ~/.agentkai/channels.yaml, filling defaults. Never logs secrets."""
-    import yaml  # pyyaml is a core dependency
+def _peer_id(value: object) -> str:
+    """One peer id as the string channels report, or ``""`` if unusable.
+
+    YAML happily parses an unquoted Telegram/Discord id as an int; the
+    channels report peer ids as strings, so ``123456`` in the file must
+    match peer ``"123456"`` (before this, the owner was locked out).
+    Bools/floats/containers are never peer ids.
+    """
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def _allowlist(value: object) -> list[str]:
+    """Allowlist as exact peer ids. A bare string/int is ONE peer.
+
+    Before this, ``allowlist: "123456"`` was membership-tested as a
+    string, so peers ``"123"`` and even ``"2"`` were allowed by
+    substring — an allowlist must never grant by substring.
+    """
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []  # unusable shape: deny-all, never guess
+    out: list[str] = []
+    for entry in value:
+        peer = _peer_id(entry)
+        if peer and peer not in out:
+            out.append(peer)
+    return out
+
+
+def _positive_timeout(value: object, default: float = 300.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        timeout = float(value)  # quoted "300" in YAML is still a timeout
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(timeout) or timeout <= 0:
+        return default  # inf would hang an approval forever; <=0 denies all
+    return timeout
+
+
+def _valid_sidecar_url(value: object) -> str:
+    default = "http://localhost:18791"
+    if not isinstance(value, str):
+        return default
+    url = value.strip().rstrip("/")
+    parsed = urlparse(url)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username or parsed.password
+            or parsed.query or parsed.fragment):
+        return default
+    return url
+
+
+def normalize_config(config: object) -> dict:
+    """Validate a channels config dict, degrading sloppy shapes to safe
+    defaults. Every caller (file loader, Gateway, channel builder) goes
+    through here so a hand-edited ``channels.yaml`` can neither crash
+    the gateway nor widen who may talk to the agent."""
     cfg = _default_config()
-    path = Path(path).expanduser() if path else DEFAULT_CONFIG
-    if path.exists():
-        with open(path, encoding="utf-8") as fh:
-            user = yaml.safe_load(fh) or {}
-        for key, val in user.items():
-            if isinstance(val, dict) and isinstance(cfg.get(key), dict):
-                merged = dict(cfg[key])
-                for sub, subval in val.items():
-                    if isinstance(subval, dict) and isinstance(merged.get(sub), dict):
-                        merged[sub] = {**merged[sub], **subval}
-                    else:
-                        merged[sub] = subval
-                cfg[key] = merged
-            else:
-                cfg[key] = val
+    if not isinstance(config, dict):
+        return cfg
+    owner = config.get("owner")
+    cfg["owner"] = owner.strip() if isinstance(owner, str) else ""
+    cfg["approval_timeout"] = _positive_timeout(
+        config.get("approval_timeout", cfg["approval_timeout"]))
+    model = config.get("model")
+    cfg["model"] = model.strip() if isinstance(model, str) and model.strip() \
+        else cfg["model"]
+    # Only a real YAML true enables anything: "false" as a string is
+    # truthy in Python and must not switch a channel (or auto-approve) on.
+    cfg["auto_approve"] = config.get("auto_approve") is True
+    links: dict[str, list[str]] = {}
+    raw_links = config.get("identity_links")
+    if isinstance(raw_links, dict):
+        for linked_id, keys in raw_links.items():
+            name = _peer_id(linked_id)
+            if not name:
+                continue
+            if isinstance(keys, str):
+                keys = [keys]  # one sender key, not its single letters
+            if not isinstance(keys, (list, tuple)):
+                continue
+            senders = []
+            for key in keys:
+                if isinstance(key, str):
+                    key = key.strip()
+                    chan, sep, peer = key.partition(":")
+                    if sep and chan and peer and key not in senders:
+                        senders.append(key)
+            if senders:
+                links[name] = senders
+    cfg["identity_links"] = links
+    raw_channels = config.get("channels")
+    if isinstance(raw_channels, dict):
+        for name, raw in raw_channels.items():
+            if not isinstance(name, str) or not name.strip():
+                continue
+            name = name.strip()
+            merged = dict(cfg["channels"].get(name, {}))
+            if isinstance(raw, dict):
+                merged.update(raw)
+            merged["enabled"] = merged.get("enabled") is True
+            merged["allowlist"] = _allowlist(merged.get("allowlist"))
+            merged["owner_peer"] = _peer_id(merged.get("owner_peer"))
+            if "token_env" in merged:
+                env = merged["token_env"]
+                if not (isinstance(env, str)
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env)):
+                    merged["token_env"] = cfg["channels"].get(
+                        name, {}).get("token_env", "")
+            if "token" in merged and not isinstance(merged["token"], str):
+                merged["token"] = ""
+            if name == "webchat":
+                port = merged.get("port", 18790)
+                if isinstance(port, str) and port.strip().isdigit():
+                    port = int(port.strip())
+                merged["port"] = port if isinstance(port, int) \
+                    and not isinstance(port, bool) and 1 <= port <= 65535 \
+                    else 18790
+                host = merged.get("host", "127.0.0.1")
+                merged["host"] = host.strip() if isinstance(host, str) \
+                    and host.strip() else "127.0.0.1"
+            if name == "whatsapp":
+                merged["sidecar_url"] = _valid_sidecar_url(
+                    merged.get("sidecar_url"))
+            cfg["channels"][name] = merged
     return cfg
+
+
+def load_config(path: str | Path | None = None) -> dict:
+    """Load ~/.agentkai/channels.yaml, filling defaults. Never logs secrets.
+
+    A malformed file (bad YAML, a top-level list, ``channels:`` as a
+    list, a channel as a bare string) degrades to the deny-all defaults
+    instead of crashing the gateway at startup.
+    """
+    import yaml  # pyyaml is a core dependency
+    path = Path(path).expanduser() if path else DEFAULT_CONFIG
+    if not path.exists():
+        return normalize_config({})
+    try:
+        with open(path, encoding="utf-8") as fh:
+            user = yaml.safe_load(fh)
+    except Exception:  # unreadable/malformed YAML: defaults, deny-all
+        return normalize_config({})
+    if not isinstance(user, dict):
+        return normalize_config({})
+    cfg = _default_config()
+    for key, val in user.items():
+        if isinstance(val, dict) and isinstance(cfg.get(key), dict):
+            merged = dict(cfg[key])
+            for sub, subval in val.items():
+                if isinstance(subval, dict) and isinstance(merged.get(sub), dict):
+                    merged[sub] = {**merged[sub], **subval}
+                else:
+                    merged[sub] = subval
+            cfg[key] = merged
+        else:
+            cfg[key] = val
+    return normalize_config(cfg)
 
 
 def write_example_config(path: str | Path | None = None) -> Path:
@@ -284,15 +434,15 @@ class Gateway:
                  agent_factory: Callable[[str], object] | None = None,
                  store: SessionStore | None = None,
                  max_workers: int = 4) -> None:
-        self.config = config
+        self.config = normalize_config(config)
         self.channels = channels
         self.store = store or SessionStore()
         self.agent_factory = agent_factory or self._default_agent_factory
-        self.approval_timeout = float(config.get("approval_timeout", 300))
-        self.owner = config.get("owner") or ""
+        self.approval_timeout = self.config["approval_timeout"]
+        self.owner = self.config["owner"]
         # identity_links: linked_id -> [sender_key, ...]
         self._link_of: dict[str, str] = {}
-        for linked_id, keys in (config.get("identity_links") or {}).items():
+        for linked_id, keys in self.config["identity_links"].items():
             for k in keys:
                 self._link_of[k] = linked_id
         self._agents: dict[str, object] = {}
@@ -330,24 +480,28 @@ class Gateway:
             return f"linked:{linked}"
         return sender
 
+    def _chan_cfg(self, channel: str) -> dict:
+        channels = self.config.get("channels")
+        chan_cfg = channels.get(channel, {}) if isinstance(channels, dict) \
+            else {}
+        return chan_cfg if isinstance(chan_cfg, dict) else {}
+
     def _is_allowed(self, msg: InboundMessage) -> bool:
-        chan_cfg = (self.config.get("channels") or {}).get(msg.channel, {})
-        allowlist = chan_cfg.get("allowlist") or []
+        # Re-normalize on read: exact peer ids only, never substring.
+        chan_cfg = self._chan_cfg(msg.channel)
+        allowlist = _allowlist(chan_cfg.get("allowlist"))
         if "*" in allowlist:
             return True
         if msg.peer_id in allowlist:
             return True
-        owner_peer = chan_cfg.get("owner_peer") or ""
-        if owner_peer and msg.peer_id == owner_peer:
-            return True
-        return False
+        owner_peer = _peer_id(chan_cfg.get("owner_peer"))
+        return bool(owner_peer) and msg.peer_id == owner_peer
 
     def _is_owner(self, msg: InboundMessage) -> bool:
         if self.owner and msg.sender_key() == self.owner:
             return True
-        chan_cfg = (self.config.get("channels") or {}).get(msg.channel, {})
-        return bool(chan_cfg.get("owner_peer")) and \
-            msg.peer_id == chan_cfg["owner_peer"]
+        owner_peer = _peer_id(self._chan_cfg(msg.channel).get("owner_peer"))
+        return bool(owner_peer) and msg.peer_id == owner_peer
 
     # -- inbound ------------------------------------------------------------
 

@@ -639,3 +639,106 @@ def test_webchat_defaults_are_default_deny(tmp_path):
     assert webchat["enabled"] is True
     assert webchat["allowlist"] == []
     assert webchat["owner_peer"] == ""
+
+
+def test_malformed_channels_yaml_degrades_to_deny_all(tmp_path, store):
+    """A sloppy channels.yaml must neither crash the gateway nor widen
+    access: a string allowlist used to grant by substring (peer "2"
+    matched allowlist "123456"), numeric YAML ids locked the owner out,
+    a string identity link linked single letters, and a bad
+    approval_timeout crashed Gateway (inf hung approvals forever)."""
+    p = tmp_path / "channels.yaml"
+    for bad in ("- telegram\n", "hello\n", "channels: [unclosed\n",
+                "channels: [telegram]\n",
+                "channels:\n  telegram: enabled\n"):
+        p.write_text(bad, encoding="utf-8")
+        cfg = load_config(p)
+        assert cfg["channels"]["telegram"]["allowlist"] == []
+        assert cfg["channels"]["telegram"]["enabled"] is False
+    p.write_text(
+        "owner: telegram:123456\n"
+        "approval_timeout: soon\n"
+        "identity_links:\n  me: 'telegram:123456'\n"
+        "channels:\n"
+        "  telegram: {enabled: true, allowlist: '123456',"
+        " owner_peer: 123456}\n"
+        "  discord: {enabled: 'false', allowlist: [789], owner_peer: 789}\n",
+        encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg["approval_timeout"] == 300
+    assert cfg["identity_links"] == {"me": ["telegram:123456"]}
+    assert cfg["channels"]["telegram"]["allowlist"] == ["123456"]
+    assert cfg["channels"]["telegram"]["owner_peer"] == "123456"
+    assert cfg["channels"]["discord"]["enabled"] is False  # "false" != true
+    assert cfg["channels"]["discord"]["allowlist"] == ["789"]
+    g = Gateway(cfg, {}, store=store)
+    try:
+        assert g._is_allowed(_msg("telegram", "123456", "hi"))
+        assert g._is_owner(_msg("telegram", "123456", "hi"))
+        # exact ids only: substrings of an allowlisted id are strangers
+        assert not g._is_allowed(_msg("telegram", "123", "hi"))
+        assert not g._is_allowed(_msg("telegram", "2", "hi"))
+        assert g.session_key_for(_msg("telegram", "123456", "hi")) == "linked:me"
+        assert g.session_key_for(_msg("telegram", "t", "hi")) == "telegram:t"
+    finally:
+        g.stop()
+    for bad_timeout in ("soon", -5, 0, float("inf"), float("nan"), True):
+        g = Gateway({"approval_timeout": bad_timeout, "channels": {}},
+                    {}, store=store)
+        try:
+            assert g.approval_timeout == 300
+        finally:
+            g.stop()
+
+
+def test_malformed_channel_payloads_do_not_poison_the_batch():
+    """One bad Telegram update / WhatsApp event used to raise before the
+    offset/watermark advanced, so the same batch crashed every poll and
+    no later message ever arrived."""
+    from agentkai.channels.telegram import TelegramChannel
+    from agentkai.channels.whatsapp import WhatsAppBridge
+
+    class FakeTG(TelegramChannel):
+        def __init__(self):
+            super().__init__(token="x")
+            self._updates = []
+
+        def _fetch_updates(self):
+            return self._updates
+
+    tg = FakeTG()
+    got = []
+    tg.on_message = got.append
+    tg._updates = [
+        "junk",
+        {"update_id": "7", "message": "hi"},
+        {"update_id": 8, "message": {"text": 123, "chat": {"id": 1}}},
+        {"update_id": 9, "message": {"message_id": 1, "date": "soon",
+                                     "chat": {"id": 42}, "from": "bob",
+                                     "text": "still here"}},
+    ]
+    tg.poll_once()
+    assert [m.text for m in got] == ["still here"]
+    assert got[0].peer_id == "42" and got[0].timestamp == 0.0
+    assert tg._offset == 10
+
+    class FakeWA(WhatsAppBridge):
+        def __init__(self):
+            super().__init__(sidecar_url="http://fake")
+            self._events = []
+
+        def _fetch_events(self):
+            return self._events
+
+    wa = FakeWA()
+    got = []
+    wa.on_message = got.append
+    wa._events = [
+        "junk",
+        {"id": "m1", "from": "+1555", "text": 123, "ts": "soon"},
+        {"id": "m2", "from": "+1555", "name": 123,
+         "text": "still here", "ts": "soon"},
+    ]
+    wa.poll_once()
+    assert [m.text for m in got] == ["still here"]
+    assert got[0].peer_name is None and got[0].timestamp == 0.0
