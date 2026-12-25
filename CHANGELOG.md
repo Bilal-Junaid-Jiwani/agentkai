@@ -3,6 +3,15 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.72] - 2026-12-25
+
+### Changed
+- **One consistent logo everywhere.** The favicon (a green "a") and the
+  yeti mascot logo were different marks; the dashboard, website, docs,
+  README, and social preview now all use the same geometric yeti mark
+  (`assets/agentkai-logo.svg`, eyes blink). Website/docs screenshots
+  regenerated and converted to WebP; stale version notes updated.
+
 ## [0.6.71] - 2026-12-24
 
 ### Fixed

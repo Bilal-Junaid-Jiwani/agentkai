@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/assets/agentkai-logo.gif" width="160" height="160" alt="agentkai logo — animated fluffy yeti mascot">
+  <img src="https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/assets/agentkai-logo.svg" width="160" height="160" alt="agentkai logo — geometric yeti mark">
 </p>
 
 # agentkai
@@ -124,7 +124,7 @@ offline. Same agent, same tools underneath.
 [Privacy](https://github.com/Bilal-Junaid-Jiwani/agentkai/blob/main/docs/privacy.md) ·
 [Troubleshooting](https://github.com/Bilal-Junaid-Jiwani/agentkai/blob/main/docs/troubleshooting.md)
 
-Honest scope note: this is early-stage software (v0.6.28). Core flows —
+Honest scope note: this is early-stage software (v0.6.72). Core flows —
 agent runs, tools, memory, scheduler, dashboard, channels — are
 implemented and tested. Areas marked **experimental** in the docs are
 real code with real limits; they are labeled, not hidden.

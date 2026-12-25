@@ -1,10 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#63ffb6"/>
-      <stop offset="1" stop-color="#17b978"/>
-    </linearGradient>
-  </defs>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#g)"/>
-  <text x="32" y="45" font-family="ui-monospace, Menlo, monospace" font-size="36" font-weight="700" text-anchor="middle" fill="#04150c">a</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="agentkai logo">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0B1220"/>
+  <path d="M19 15l5 6M45 15l-5 6" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <ellipse cx="32" cy="36" rx="16" ry="17" fill="#FFFFFF"/>
+  <ellipse cx="32" cy="39" rx="10.5" ry="11" fill="#0B1220"/>
+  <g fill="#63FFB6">
+    <circle cx="27.5" cy="37" r="2.6"><animate attributeName="opacity" values="1;1;0.1;1;1" keyTimes="0;0.92;0.95;0.98;1" dur="4s" repeatCount="indefinite"/></circle>
+    <circle cx="36.5" cy="37" r="2.6"><animate attributeName="opacity" values="1;1;0.1;1;1" keyTimes="0;0.92;0.95;0.98;1" dur="4s" repeatCount="indefinite"/></circle>
+  </g>
+  <path d="M28 45q4 3 8 0" stroke="#63FFB6" stroke-width="2.4" fill="none" stroke-linecap="round"/>
 </svg>

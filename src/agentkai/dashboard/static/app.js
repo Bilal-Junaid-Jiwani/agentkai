@@ -14,7 +14,7 @@
   }
   // static assets (logo) live behind the same token auth
   document.getElementById("brand-logo").src =
-    "static/img/logo.gif?token=" + encodeURIComponent(TOKEN);
+    "static/img/logo.svg?token=" + encodeURIComponent(TOKEN);
 
   function q(path) {
     return path + (path.indexOf("?") >= 0 ? "&" : "?") +
