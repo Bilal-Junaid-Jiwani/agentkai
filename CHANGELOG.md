@@ -3,6 +3,17 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.73] - 2026-12-25
+
+### Fixed
+- **Dashboard logo renders as the yeti mark.** Sidebar CSS still cropped
+  the logo into an orange-ringed circle (old mascot framing); now the
+  square geometric yeti mark shows as-is, matching favicon/website/README.
+- README dashboard screenshots pointed at deleted `.png` files (404);
+  now point at the shipped `.webp` screenshots, regenerated with the
+  current dashboard UI and logo. Site root `favicon.svg`/`logo.svg`
+  copies added so every referenced path resolves.
+
 ## [0.6.72] - 2026-12-25
 
 ### Changed

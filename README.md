@@ -17,7 +17,7 @@ Gemini, GPT, a local Ollama model, GLM, or anything LiteLLM speaks —
 and the agent keeps the same tools, memory, scheduler, and dashboard.
 Everything runs locally first; your data stays on your machine.
 
-![agentkai dashboard — chat with the agent](https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/docs/assets/img/dashboard-chat.png)
+![agentkai dashboard — chat with the agent](https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/docs/assets/img/dashboard-chat.webp)
 
 ## 60-second quickstart
 
@@ -101,8 +101,8 @@ a fresh login token on every launch, and loads zero third-party
 resources — the entire UI is packaged with agentkai and works fully
 offline. Same agent, same tools underneath.
 
-![agentkai dashboard — chat](https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/docs/assets/img/dashboard-chat.png)
-![agentkai dashboard — scheduler job management](https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/docs/assets/img/dashboard-scheduler.png)
+![agentkai dashboard — chat](https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/docs/assets/img/dashboard-chat.webp)
+![agentkai dashboard — scheduler job management](https://raw.githubusercontent.com/Bilal-Junaid-Jiwani/agentkai/main/docs/assets/img/dashboard-scheduler.webp)
 
 ## Docs
 
@@ -124,7 +124,7 @@ offline. Same agent, same tools underneath.
 [Privacy](https://github.com/Bilal-Junaid-Jiwani/agentkai/blob/main/docs/privacy.md) ·
 [Troubleshooting](https://github.com/Bilal-Junaid-Jiwani/agentkai/blob/main/docs/troubleshooting.md)
 
-Honest scope note: this is early-stage software (v0.6.72). Core flows —
+Honest scope note: this is early-stage software (v0.6.73). Core flows —
 agent runs, tools, memory, scheduler, dashboard, channels — are
 implemented and tested. Areas marked **experimental** in the docs are
 real code with real limits; they are labeled, not hidden.
