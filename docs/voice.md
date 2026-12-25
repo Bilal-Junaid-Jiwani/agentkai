@@ -34,8 +34,13 @@ what works on your machine right now.
 pip install agentkai[voice]   # offline STT (faster-whisper)
 sudo apt install espeak-ng    # offline TTS (Linux); macOS ships `say`
 # sudo apt install ffmpeg     # for non-wav audio input
-export OPENAI_API_KEY=...     # API tiers (or ~/.agentkai/openai_token.json)
+export OPENAI_API_KEY=...     # API tiers (or openai_token.json, below)
 ```
+
+The key may also live in `openai_token.json` in the agent home
+(`$AGENTKAI_HOME` when set, else `~/.agentkai`) as
+`{"access_token": "<your-key>"}` — the same file media generation
+reads. Only a string token counts.
 
 ## Audio formats
 

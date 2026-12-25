@@ -28,6 +28,7 @@ prints API keys.
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 import json
 import mimetypes
@@ -35,6 +36,7 @@ import os
 import re
 import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -70,22 +72,71 @@ def media_dir(home: Path | None = None) -> Path:
     return d
 
 
+def _config_dict(config: Any) -> dict:
+    """Config as a mapping; a malformed (non-dict) config is no config."""
+    return config if isinstance(config, dict) else {}
+
+
+def _media_cfg(config: Any) -> dict:
+    """The ``media`` section as a mapping; malformed shapes degrade."""
+    cfg = _config_dict(config).get("media")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _resolve_home(config: Any) -> Path:
+    """Agent home from config, else $AGENTKAI_HOME / ~/.agentkai.
+
+    A ``home`` that is not a path-like string is a config error, not a
+    reason to write media into some other directory.
+    """
+    home = _config_dict(config).get("home")
+    if home is None or home == "":
+        return agentkai_home()
+    if isinstance(home, Path):
+        return home.expanduser()
+    if isinstance(home, str):
+        return Path(home).expanduser()
+    raise MediaError(f"config home must be a path string, got {home!r}")
+
+
+def _provider_name(value: Any, env_var: str, kind: str,
+                   lower: bool = True) -> str:
+    """Configured provider name (config value, else env), lowercased.
+
+    A non-string configured value is an explicit error: silently
+    falling through to auto-selection could spend money on a paid
+    provider the user never picked.
+    """
+    if value is None or value == "":
+        value = os.environ.get(env_var) or ""
+    if not isinstance(value, str):
+        raise MediaError(
+            f"{kind} provider must be a string, got {value!r}")
+    name = value.strip()
+    return name.lower() if lower else name
+
+
 def _get_openai_key(config: dict | None) -> str | None:
     raw = os.environ.get(OPENAI_ENV_VAR)
     if raw and raw.strip():
         return raw.strip()
-    home = (config or {}).get("home")
-    path = (Path(home).expanduser() if home
-            else agentkai_home()) / OPENAI_TOKEN_FILE
+    try:
+        home = _resolve_home(config)
+    except MediaError:
+        return None  # unusable home: never borrow another home's key
+    path = home / OPENAI_TOKEN_FILE
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return None
         if isinstance(data, dict):
-            token = data.get("access_token") or data.get("token")
-            if token and str(token).strip():
-                return str(token).strip()
+            # Only a real string is a key: str() of a list/int token
+            # ("['sk-...']", "123456") must never be sent as one.
+            for field in ("access_token", "token"):
+                token = data.get(field)
+                if isinstance(token, str) and token.strip():
+                    return token.strip()
     return None
 
 
@@ -101,7 +152,8 @@ def _unique_name(prefix: str, prompt: str, ext: str) -> str:
 
 def _parse_size(size: str) -> tuple[int, int]:
     """Parse "WxH" into (width, height). Raises ValueError on bad input."""
-    m = re.fullmatch(r"\s*(\d{2,4})\s*[xX×]\s*(\d{2,4})\s*", size or "")
+    m = re.fullmatch(r"\s*(\d{2,4})\s*[xX×]\s*(\d{2,4})\s*",
+                     size if isinstance(size, str) else "")
     if not m:
         raise ValueError(
             f"size must look like '1024x1024', got {size!r}")
@@ -121,12 +173,56 @@ def _post_json(url: str, payload: dict,
                  **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return _json_object(resp.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:500]
         raise MediaError(f"HTTP {exc.code} from provider: {detail}") from exc
     except urllib.error.URLError as exc:
         raise MediaError(f"could not reach provider: {exc.reason}") from exc
+    except OSError as exc:  # timeouts / connection resets mid-read
+        raise MediaError(f"could not reach provider: {exc}") from exc
+
+
+def _json_object(raw: bytes) -> dict:
+    """Provider response body as a JSON object, else MediaError.
+
+    A proxy error page, truncated body, or JSON list is a provider
+    failure with a readable message — not a raw decode/attribute
+    error escaping the tool.
+    """
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise MediaError(
+            f"provider returned a non-JSON response: {exc}") from exc
+    if not isinstance(data, dict):
+        raise MediaError(
+            f"provider returned {type(data).__name__}, expected a "
+            f"JSON object")
+    return data
+
+
+def _decode_b64(value: Any, provider: str) -> bytes:
+    """Decode a provider's base64 image payload, strictly.
+
+    Non-strings, invalid base64, and empty payloads are provider
+    failures: without this, ``"!!!"`` decoded (leniently) to zero
+    bytes and was reported as a successful 0-byte image.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise MediaError(
+            f"unexpected {provider} response: image payload is "
+            f"missing or not a base64 string")
+    try:
+        raw = base64.b64decode(value.strip(), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise MediaError(
+            f"unexpected {provider} response: image payload is "
+            f"not valid base64 ({exc})") from exc
+    if not raw:
+        raise MediaError(
+            f"unexpected {provider} response: image payload is empty")
+    return raw
 
 
 class MediaError(Exception):
@@ -173,7 +269,7 @@ class OpenAIImagesProvider(ImageProvider):
         return {"Authorization": f"Bearer {self._key}"}
 
     def _save_b64(self, b64: str, out_path: Path) -> int:
-        raw = base64.b64decode(b64)
+        raw = _decode_b64(b64, "OpenAI")
         out_path.write_bytes(raw)
         return len(raw)
 
@@ -258,12 +354,38 @@ def _post_multipart(url: str, fields: dict, files: dict,
                  **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return _json_object(resp.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:500]
         raise MediaError(f"HTTP {exc.code} from provider: {detail}") from exc
     except urllib.error.URLError as exc:
         raise MediaError(f"could not reach provider: {exc.reason}") from exc
+    except OSError as exc:
+        raise MediaError(f"could not reach provider: {exc}") from exc
+
+
+def _validate_sd_base_url(base_url: Any) -> str:
+    """A usable SD base URL: http(s), a host, no embedded credentials.
+
+    The prompt is POSTed to this URL, so a non-http(s) scheme, a
+    credential-bearing URL, or a query/fragment is a config error
+    with a clear message — never a raw AttributeError (numeric YAML
+    value) or a request to somewhere unintended.
+    """
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise MediaError(
+            f"Stable Diffusion base URL must be an http(s) URL "
+            f"string, got {base_url!r}")
+    url = base_url.strip().rstrip("/")
+    parts = urllib.parse.urlparse(url)
+    if (parts.scheme not in ("http", "https") or not parts.netloc
+            or parts.username or parts.password
+            or parts.query or parts.fragment):
+        raise MediaError(
+            f"invalid Stable Diffusion base URL {base_url!r}: use "
+            f"http(s)://host[:port] with no embedded credentials, "
+            f"query, or fragment")
+    return url
 
 
 class LocalSDProvider(ImageProvider):
@@ -279,7 +401,7 @@ class LocalSDProvider(ImageProvider):
 
     def __init__(self, base_url: str = SD_BASE_URL,
                  request: Callable[..., dict] | None = None) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = _validate_sd_base_url(base_url)
         self._request = request or _post_json
 
     def is_available(self, timeout: int = 3) -> bool:
@@ -309,12 +431,25 @@ class LocalSDProvider(ImageProvider):
         except (KeyError, IndexError, TypeError) as exc:
             raise MediaError(
                 f"unexpected SD response: {str(data)[:300]}") from exc
-        raw = base64.b64decode(b64)
+        raw = _decode_b64(b64, "Stable Diffusion")
         out_path.write_bytes(raw)
         return MediaResult(str(out_path), self.name, width, height, len(raw))
 
 
 # ---- selection ------------------------------------------------------------------
+
+def _sd_base_url(media_cfg: dict) -> Any:
+    """Configured SD base URL (config, else env, else default).
+
+    Returned unvalidated on purpose: LocalSDProvider validates it,
+    so an explicitly configured bad URL errors instead of silently
+    sending the prompt to the default server.
+    """
+    base = media_cfg.get("sd_base_url")
+    if base is None or base == "":
+        base = os.environ.get("AGENTKAI_SD_URL") or SD_BASE_URL
+    return base
+
 
 def select_image_provider(config: dict | None = None,
                           probe_local: bool = True) -> ImageProvider:
@@ -323,9 +458,9 @@ def select_image_provider(config: dict | None = None,
     Order: config["media"]["image_provider"] → AGENTKAI_IMAGE_PROVIDER →
     auto (OpenAI key present → "openai"; local SD answering → "local_sd").
     """
-    media_cfg = ((config or {}).get("media") or {})
-    wanted = (media_cfg.get("image_provider")
-              or os.environ.get("AGENTKAI_IMAGE_PROVIDER") or "").strip().lower()
+    media_cfg = _media_cfg(config)
+    wanted = _provider_name(media_cfg.get("image_provider"),
+                            "AGENTKAI_IMAGE_PROVIDER", "image")
     if wanted == "openai":
         key = _get_openai_key(config)
         if not key:
@@ -335,9 +470,7 @@ def select_image_provider(config: dict | None = None,
                 f"~/{agentkai_home().name}/{OPENAI_TOKEN_FILE}.")
         return OpenAIImagesProvider(key)
     if wanted == "local_sd":
-        base = (media_cfg.get("sd_base_url")
-                or os.environ.get("AGENTKAI_SD_URL") or SD_BASE_URL)
-        return LocalSDProvider(base)
+        return LocalSDProvider(_sd_base_url(media_cfg))
     if wanted:
         raise MediaError(
             f"unknown image provider {wanted!r}: use 'openai' or 'local_sd'")
@@ -346,9 +479,7 @@ def select_image_provider(config: dict | None = None,
     if key:
         return OpenAIImagesProvider(key)
     if probe_local:
-        sd = LocalSDProvider(
-            media_cfg.get("sd_base_url")
-            or os.environ.get("AGENTKAI_SD_URL") or SD_BASE_URL)
+        sd = LocalSDProvider(_sd_base_url(media_cfg))
         if sd.is_available():
             return sd
     raise MediaError(
@@ -400,9 +531,10 @@ def register_video_provider(provider: VideoProvider) -> None:
 
 def select_video_provider(config: dict | None = None) -> VideoProvider:
     """Return the configured video provider, or raise MediaError."""
-    media_cfg = ((config or {}).get("media") or {})
-    wanted = (media_cfg.get("video_provider")
-              or os.environ.get("AGENTKAI_VIDEO_PROVIDER") or "").strip()
+    media_cfg = _media_cfg(config)
+    wanted = _provider_name(media_cfg.get("video_provider"),
+                            "AGENTKAI_VIDEO_PROVIDER", "video",
+                            lower=False)
     if wanted:
         if wanted in _VIDEO_PROVIDERS:
             return _VIDEO_PROVIDERS[wanted]
@@ -432,6 +564,9 @@ def _media_out_path(out_path: str | None, dest: Path, prefix: str,
     to be. Parent directories are created as needed.
     """
     if out_path:
+        if not isinstance(out_path, (str, Path)):
+            raise MediaError(
+                f"out_path must be a path string, got {out_path!r}")
         p = Path(out_path).expanduser()
         if not p.is_absolute():
             p = dest / p
@@ -475,13 +610,16 @@ def generate_image(prompt: str, size: str = "1024x1024",
                    provider: ImageProvider | None = None) -> dict:
     """Generate an image with the selected provider. Returns a result dict
     or an "ERROR: ..." string. Never raises on provider failure."""
-    if not (prompt or "").strip():
+    if not isinstance(prompt, str) or not prompt.strip():
         return "ERROR: prompt is required"
     try:
         width, height = _parse_size(size)
     except ValueError as exc:
         return f"ERROR: {exc}"
-    home = Path((config or {}).get("home", "") or agentkai_home())
+    try:
+        home = _resolve_home(config)
+    except MediaError as exc:
+        return f"ERROR: {exc}"
     dest = media_dir(home)
     try:
         p = _media_out_path(out_path, dest, "img", prompt, ".png")
@@ -504,8 +642,13 @@ def generate_video(prompt: str, duration: int = 5,
                    config: dict | None = None) -> dict | str:
     """Video generation entry point. Experimental: without a configured
     provider this returns an honest error, never a fake video file."""
-    if not (prompt or "").strip():
+    if not isinstance(prompt, str) or not prompt.strip():
         return "ERROR: prompt is required"
+    # bool is an int subclass and 5.9 is not 5: neither is a duration
+    # the caller actually asked for.
+    if isinstance(duration, bool) or (
+            isinstance(duration, float) and not duration.is_integer()):
+        return "ERROR: duration must be an integer number of seconds"
     try:
         duration = int(duration)
     except (TypeError, ValueError):
@@ -516,7 +659,10 @@ def generate_video(prompt: str, duration: int = 5,
         prov = select_video_provider(config)
     except MediaError as exc:
         return f"ERROR: {exc}"
-    home = Path((config or {}).get("home", "") or agentkai_home())
+    try:
+        home = _resolve_home(config)
+    except MediaError as exc:
+        return f"ERROR: {exc}"
     dest = media_dir(home)
     try:
         p = _media_out_path(out_path, dest, "vid", prompt, ".mp4")
@@ -538,15 +684,20 @@ def edit_image(image: str, prompt: str, mask: str | None = None,
                config: dict | None = None,
                provider: ImageProvider | None = None) -> dict:
     """Edit/inpaint an image (OpenAI provider; mask optional)."""
-    if not (prompt or "").strip():
+    if not isinstance(prompt, str) or not prompt.strip():
         return "ERROR: prompt is required"
-    if not (image or "").strip():
+    if not isinstance(image, str) or not image.strip():
         return "ERROR: image path is required"
+    if mask is not None and not isinstance(mask, str):
+        return "ERROR: mask path must be a string"
     try:
         width, height = _parse_size(size)
     except ValueError as exc:
         return f"ERROR: {exc}"
-    home = Path((config or {}).get("home", "") or agentkai_home())
+    try:
+        home = _resolve_home(config)
+    except MediaError as exc:
+        return f"ERROR: {exc}"
     dest = media_dir(home)
     try:
         img = _media_in_path(image, home, "image")

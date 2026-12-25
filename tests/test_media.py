@@ -464,3 +464,81 @@ def test_skill_md_parses():
         / "skills_bundle" / "media" / "SKILL.md")
     assert meta["name"] == "media"
     assert "paid" in meta["instructions"].lower()
+
+
+def test_malformed_media_config_and_payloads_never_crash_or_fake(home,
+                                                                 monkeypatch):
+    """Sloppy config / provider payloads degrade to honest errors.
+
+    Before the fix (all verified): a list/int ``access_token`` was
+    str()-ed into an API key (``"['sk-x']"``), ``media: "openai"`` /
+    numeric ``image_provider`` / numeric ``sd_base_url`` raised raw
+    AttributeError, a credential-bearing or ftp SD URL was accepted,
+    invalid base64 from OpenAI raised binascii.Error, and SD's
+    ``"!!!"`` payload leniently decoded to a 0-byte "successful"
+    image. Non-string prompt/size/home crashed the tools despite
+    their error-string contract.
+    """
+    # Token file: only a real string is a key.
+    token_file = home / "openai_token.json"
+    for bad in (["sk-x"], 123456, {"k": "v"}, True):
+        token_file.write_text(json.dumps({"access_token": bad}))
+        assert media._get_openai_key(_cfg(home)) is None
+    token_file.write_text(json.dumps({"access_token": " sk-real "}))
+    assert media._get_openai_key(_cfg(home)) == "sk-real"
+    token_file.unlink()
+
+    # Malformed config shapes: no raw AttributeError/TypeError.
+    with pytest.raises(MediaError, match="no image provider"):
+        select_image_provider({"media": "openai", **_cfg(home)},
+                              probe_local=False)
+    with pytest.raises(MediaError, match="must be a string"):
+        select_image_provider(
+            {**_cfg(home), "media": {"image_provider": 123}},
+            probe_local=False)
+    with pytest.raises(MediaError, match="base URL"):
+        select_image_provider(
+            {**_cfg(home), "media": {"image_provider": "local_sd",
+                                     "sd_base_url": 123}},
+            probe_local=False)
+    with pytest.raises(MediaError, match="must be a string"):
+        select_video_provider({"media": {"video_provider": 123}})
+    # A list config is no config, not a crash.
+    with pytest.raises(MediaError, match="no image provider"):
+        select_image_provider(["x"], probe_local=False)
+
+    # SD base URL: http(s) only, no embedded credentials/query.
+    for bad_url in ("ftp://example.com",
+                    "http://user:pass@127.0.0.1:7860",
+                    "http://127.0.0.1:7860/?x=1", 123, ""):
+        with pytest.raises(MediaError, match="base URL"):
+            LocalSDProvider(bad_url)
+    assert LocalSDProvider(
+        "http://127.0.0.1:7860/").base_url == "http://127.0.0.1:7860"
+
+    # Provider payloads: invalid/non-string/empty base64 is an error,
+    # never a 0-byte success or a raw binascii/TypeError.
+    for bad_b64 in ("!!!not-b64!!!", 123, "", None):
+        prov = OpenAIImagesProvider(
+            "sk-test",
+            request=lambda *a, _b=bad_b64, **k: {
+                "data": [{"b64_json": _b}]})
+        res = generate_image("x", config=_cfg(home), provider=prov)
+        assert isinstance(res, str) and res.startswith("ERROR:"), bad_b64
+    monkeypatch.setattr(LocalSDProvider, "is_available",
+                        lambda self, timeout=3: True)
+    sd = LocalSDProvider(request=lambda *a, **k: {"images": ["!!!"]})
+    res = generate_image("x", config=_cfg(home), provider=sd)
+    assert isinstance(res, str) and res.startswith("ERROR:")
+    assert not list((home / "media").glob("*.png"))
+
+    # Tool arguments: error strings, never raw exceptions.
+    assert generate_image(123, config=_cfg(home)).startswith("ERROR:")
+    assert generate_image("x", size=1024,
+                          config=_cfg(home)).startswith("ERROR:")
+    assert generate_image("x", config={"home": 123}).startswith("ERROR:")
+    assert generate_video("x", duration=5.9,
+                          config=_cfg(home)).startswith("ERROR:")
+    assert generate_video("x", duration=True,
+                          config=_cfg(home)).startswith("ERROR:")
+    assert edit_image(123, "x", config=_cfg(home)).startswith("ERROR:")

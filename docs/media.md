@@ -38,6 +38,13 @@ Provider selection order: `config["media"]["image_provider"]` →
 `AGENTKAI_IMAGE_PROVIDER` env → auto (OpenAI key present → OpenAI; local
 SD answering → local SD; else an honest error).
 
+Config and provider payloads are validated before use: only a string
+`access_token` in `openai_token.json` counts as a key, provider names
+must be strings, the SD base URL must be http(s) with no embedded
+credentials/query/fragment, and a provider response must be a JSON
+object carrying valid, non-empty base64 — anything else is an honest
+error, never a crash or a 0-byte "successful" image.
+
 ## Editing
 
 `edit_image` does inpainting/edits (OpenAI provider; mask optional).

@@ -88,19 +88,27 @@ def openai_package_available() -> bool:
 
 
 def openai_key() -> str | None:
-    """OPENAI_API_KEY from env, else ~/.agentkai/openai_token.json."""
+    """OPENAI_API_KEY from env, else <agent home>/openai_token.json.
+
+    The agent home honors $AGENTKAI_HOME, exactly like media's key
+    lookup: with a custom home set, voice used to look in
+    ~/.agentkai anyway and report no key (or borrow the wrong
+    home's). Only a real string token counts — str() of a list/int
+    token must never be sent as an API key.
+    """
     raw = os.environ.get(OPENAI_API_KEY_ENV)
     if raw and raw.strip():
         return raw.strip()
-    path = Path("~/.agentkai").expanduser() / OPENAI_TOKEN_FILE
+    path = agentkai_home() / OPENAI_TOKEN_FILE
     if path.exists():
         try:
             import json
             data = json.loads(path.read_text(encoding="utf-8"))
-            token = (data.get("access_token") or data.get("token")
-                     if isinstance(data, dict) else None)
-            if token and str(token).strip():
-                return str(token).strip()
+            if isinstance(data, dict):
+                for field in ("access_token", "token"):
+                    token = data.get(field)
+                    if isinstance(token, str) and token.strip():
+                        return token.strip()
         except (OSError, ValueError):
             return None
     return None
@@ -156,6 +164,9 @@ def _ensure_wav(audio_path: str | Path) -> Path:
     temp dir and are the caller's responsibility to clean up (transcribe()
     handles it).
     """
+    if not isinstance(audio_path, (str, Path)):
+        raise VoiceError(
+            f"audio path must be a path string, got {audio_path!r}")
     p = Path(audio_path).expanduser()
     if not p.exists():
         raise VoiceError(f"audio file not found: {audio_path}")
@@ -252,8 +263,8 @@ class LocalWhisperSTT(STTProvider):
         return self._model
 
     def transcribe(self, audio_path: str | Path) -> str:
+        wav = _ensure_wav(audio_path)
         original = Path(audio_path).expanduser()
-        wav = _ensure_wav(original)
         try:
             segments, _info = self._load().transcribe(
                 str(wav), beam_size=5)
@@ -284,8 +295,8 @@ class OpenAIWhisperSTT(STTProvider):
             raise VoiceError(
                 f"set {OPENAI_API_KEY_ENV} to use OpenAI Whisper")
         from openai import OpenAI
+        wav = _ensure_wav(audio_path)
         original = Path(audio_path).expanduser()
-        wav = _ensure_wav(original)
         try:
             client = OpenAI(api_key=self.api_key)
             with open(wav, "rb") as f:
@@ -493,6 +504,9 @@ def _voice_out_path(out_path: str | Path | None,
     """
     if not out_path:
         return None
+    if not isinstance(out_path, (str, Path)):
+        raise VoiceError(
+            f"out_path must be a path string, got {out_path!r}")
     dest = voice_dir(home)
     p = Path(out_path).expanduser()
     if not p.is_absolute():
@@ -519,6 +533,9 @@ def _voice_in_path(audio_path: str | Path,
     on the *tool*; :func:`preprocess_voice_note` stays unconfined because
     channels download voice notes themselves before calling it.
     """
+    if not isinstance(audio_path, (str, Path)):
+        raise VoiceError(
+            f"audio path must be a path string, got {audio_path!r}")
     root = (home or agentkai_home()) / "workspace"
     root.mkdir(parents=True, exist_ok=True)
     p = Path(audio_path).expanduser()
@@ -543,8 +560,10 @@ def speak(text: str, voice: str | None = None,
     paths should resolve them with :func:`_voice_out_path` first);
     otherwise a unique name is generated under ``<home>/voice``.
     """
-    if not text or not text.strip():
+    if not isinstance(text, str) or not text.strip():
         raise VoiceError("nothing to speak: text is empty")
+    if voice is not None and not isinstance(voice, str):
+        raise VoiceError(f"voice must be a string, got {voice!r}")
     if len(text) > MAX_TTS_CHARS:
         raise VoiceError(
             f"text is {len(text)} chars, over the {MAX_TTS_CHARS} char "

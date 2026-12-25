@@ -3,6 +3,41 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.74] - 2026-12-25
+
+### Fixed
+- **A sloppy media/voice config invented an API key, crashed the
+  tools, or reported a 0-byte image as success — and voice ignored
+  `$AGENTKAI_HOME`.** Media and voice trusted the
+  `openai_token.json` shape blindly (all verified before the fix):
+  a list/int `access_token` was `str()`-ed into a bogus key
+  (`"['sk-...']"`, `"123456"`) and sent to the provider; voice
+  always read `~/.agentkai/openai_token.json`, so with a custom
+  `$AGENTKAI_HOME` it found no key (or another home's) while media
+  found the right one; `media: "openai"`, a numeric
+  `image_provider`/`video_provider`/`sd_base_url`, or a list config
+  raised raw `AttributeError`; a credential-bearing or `ftp://` SD
+  base URL was accepted as the prompt's destination; invalid
+  base64 from OpenAI raised raw `binascii.Error`, while SD's
+  `"!!!"` payload leniently decoded to zero bytes and was reported
+  as a successful 0-byte image; a non-JSON provider response
+  escaped as a decode error; and non-string prompt/size/home (or a
+  `5.9`/`true` video duration) crashed tools whose contract is
+  error strings. Config and provider payloads are now validated at
+  the layer every caller goes through: only a string token is a
+  key, voice honors `$AGENTKAI_HOME` like media, provider names must
+  be strings (never silently auto-selecting a paid provider), the
+  SD base URL must be http(s) with no embedded
+  credentials/query/fragment, provider responses must be JSON
+  objects carrying valid non-empty base64, and malformed tool
+  arguments return `ERROR: ...`. Also fixed the MCP `clientInfo`
+  version, stale at `0.3.0`. Pinned by
+  `test_malformed_media_config_and_payloads_never_crash_or_fake` in
+  `tests/test_media.py` and
+  `test_openai_key_honors_agentkai_home_and_string_tokens` in
+  `tests/test_voice.py`; `docs/media.md` and `docs/voice.md` now
+  state the validation rule.
+
 ## [0.6.73] - 2026-12-25
 
 ### Fixed

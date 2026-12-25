@@ -486,3 +486,33 @@ def test_honest_matrix_report():
     available = [k for k, v in matrix.items() if v["available"]]
     # ffmpeg is installed in this dev VM; faster-whisper/openai key are not.
     assert isinstance(available, list)
+
+
+def test_openai_key_honors_agentkai_home_and_string_tokens(tmp_path,
+                                                           monkeypatch):
+    """Voice key lookup matches media's: $AGENTKAI_HOME, string only.
+
+    Before the fix, voice always read ~/.agentkai/openai_token.json
+    (ignoring a custom home) and str()-ed a list/int token into a
+    bogus API key.
+    """
+    import json as _json
+
+    from agentkai import voice as _voice
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("AGENTKAI_HOME", str(tmp_path))
+    token_file = tmp_path / "openai_token.json"
+    for bad in (["sk-x"], 123456, True):
+        token_file.write_text(_json.dumps({"access_token": bad}))
+        assert _voice.openai_key() is None
+    token_file.write_text(_json.dumps({"access_token": " sk-home "}))
+    assert _voice.openai_key() == "sk-home"
+    # Non-string speak/transcribe arguments are VoiceErrors, not
+    # raw AttributeError/TypeError from .strip()/Path().
+    with pytest.raises(_voice.VoiceError):
+        _voice.speak(123)
+    with pytest.raises(_voice.VoiceError):
+        _voice.speak("hi", voice=123)
+    with pytest.raises(_voice.VoiceError):
+        _voice.transcribe(123)
