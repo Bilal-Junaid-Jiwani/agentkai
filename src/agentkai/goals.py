@@ -78,11 +78,53 @@ class GoalError(Exception):
     """Invalid goal/tracking operation."""
 
 
+def _require_id(value, field: str) -> int:
+    """An id is a real int — never a bool/float/str lookalike.
+
+    SQLite compares ``True``, ``1.0`` and ``"1"`` equal to row id 1,
+    so a malformed model argument used to silently act on goal/item
+    #1: ``goals_close(goal_id=True)`` completed the first goal and
+    ``track_close(True)`` closed the first tracked item (both
+    verified). Validate at the store layer every caller goes
+    through, like the other stores.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise GoalError(
+            f"{field} must be an integer id, got {type(value).__name__}")
+    return value
+
+
+def _require_text(value, field: str, *, nonempty: bool = False) -> str:
+    """Text fields are strings — never str()-ed or sqlite-bound raw.
+
+    A non-string title/text raised raw ``AttributeError`` (``.strip``)
+    and a list description/evidence raised sqlite's
+    ``ProgrammingError``; an int description was silently stored as
+    ``"123"``. All become a clean :class:`GoalError` here.
+    """
+    if not isinstance(value, str):
+        raise GoalError(
+            f"{field} must be a string, got {type(value).__name__}")
+    if nonempty:
+        value = value.strip()
+        if not value:
+            raise GoalError(f"{field} must not be empty")
+    return value
+
+
 class GoalStore:
     """SQLite-backed goals and tracked items."""
 
     def __init__(self, db_path: str | Path | None = None):
-        self.db_path = Path(db_path).expanduser() if db_path else DEFAULT_DB
+        if db_path is None:
+            self.db_path = DEFAULT_DB
+        elif isinstance(db_path, (str, Path)) and str(db_path).strip():
+            self.db_path = Path(db_path).expanduser()
+        else:
+            # "" used to fall through to the default ~/.agentkai DB —
+            # silently reading/writing a different store than asked.
+            raise GoalError(
+                f"db_path must be a non-empty path, got {db_path!r}")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -136,9 +178,10 @@ class GoalStore:
 
     def create_goal(self, title: str, description: str = "",
                     parent_id: int | None = None) -> Goal:
-        title = title.strip()
-        if not title:
-            raise GoalError("goal title must not be empty")
+        title = _require_text(title, "goal title", nonempty=True)
+        description = _require_text(description, "goal description")
+        if parent_id is not None:
+            _require_id(parent_id, "parent_id")
         if parent_id is not None and self.get_goal(parent_id) is None:
             raise GoalError(f"no parent goal with id {parent_id}")
         now = _utcnow()
@@ -153,10 +196,14 @@ class GoalStore:
         return goal
 
     def _row_to_goal(self, row: sqlite3.Row,
-                     conn: sqlite3.Connection) -> Goal:
-        subs = [self._row_to_goal(r, conn) for r in conn.execute(
+                     conn: sqlite3.Connection,
+                     _seen: frozenset = frozenset()) -> Goal:
+        # A hand-edited parent cycle (a -> b -> a) recursed until
+        # RecursionError on every list/briefing; stop at the repeat.
+        seen = _seen | {row["id"]}
+        subs = [self._row_to_goal(r, conn, seen) for r in conn.execute(
             "SELECT * FROM goals WHERE parent_id = ? ORDER BY created_at",
-            (row["id"],))]
+            (row["id"],)) if r["id"] not in seen]
         act = conn.execute(
             "SELECT COUNT(*) AS n FROM activities WHERE goal_id = ?",
             (row["id"],)).fetchone()["n"]
@@ -167,6 +214,7 @@ class GoalStore:
                     activity_count=act)
 
     def get_goal(self, goal_id: int) -> Goal | None:
+        _require_id(goal_id, "goal_id")
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM goals WHERE id = ?",
                                (goal_id,)).fetchone()
@@ -174,6 +222,8 @@ class GoalStore:
 
     def list_goals(self, status: str | None = None,
                    top_level_only: bool = True) -> list[Goal]:
+        if not isinstance(top_level_only, bool):
+            raise GoalError("top_level_only must be a boolean")
         with self._connect() as conn:
             if status:
                 if status not in GOAL_STATUSES:
@@ -192,6 +242,9 @@ class GoalStore:
     def update_goal(self, goal_id: int, title: str | None = None,
                     description: str | None = None,
                     status: str | None = None) -> Goal:
+        _require_id(goal_id, "goal_id")
+        if description is not None:
+            _require_text(description, "goal description")
         goal = self.get_goal(goal_id)
         if goal is None:
             raise GoalError(f"no goal with id {goal_id}")
@@ -201,9 +254,7 @@ class GoalStore:
             # Same invariant create_goal enforces: a goal always has a
             # non-empty title. The old COALESCE update happily stored
             # "" / "   ", leaving a blank goal in every list/briefing.
-            title = title.strip()
-            if not title:
-                raise GoalError("goal title must not be empty")
+            title = _require_text(title, "goal title", nonempty=True)
         now = _utcnow()
         with self._connect() as conn:
             conn.execute(
@@ -224,6 +275,8 @@ class GoalStore:
 
     def close_goal(self, goal_id: int, outcome: str = "completed",
                    note: str = "") -> Goal:
+        _require_id(goal_id, "goal_id")
+        _require_text(note, "close note")
         if outcome not in ("completed", "abandoned"):
             raise GoalError("outcome must be 'completed' or 'abandoned'")
         existing = self.get_goal(goal_id)
@@ -243,13 +296,12 @@ class GoalStore:
     # ---- activity -----------------------------------------------------
 
     def log_activity(self, goal_id: int, kind: str, text: str) -> Activity:
+        _require_id(goal_id, "goal_id")
         if self.get_goal(goal_id) is None:
             raise GoalError(f"no goal with id {goal_id}")
         if kind not in ("progress", "setback", "note"):
             raise GoalError(f"unknown activity kind {kind!r}")
-        text = text.strip()
-        if not text:
-            raise GoalError("activity text must not be empty")
+        text = _require_text(text, "activity text", nonempty=True)
         now = _utcnow()
         with self._connect() as conn:
             cur = conn.execute(
@@ -261,6 +313,7 @@ class GoalStore:
         return Activity(id=aid, goal_id=goal_id, ts=now, kind=kind, text=text)
 
     def recent_activity(self, goal_id: int, limit: int = 20) -> list[Activity]:
+        _require_id(goal_id, "goal_id")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             # SQLite treats LIMIT -1 as "no limit", so a negative limit
             # silently returned the goal's whole history instead of
@@ -276,6 +329,8 @@ class GoalStore:
     # ---- breaks (pausing a goal) ----------------------------------------
 
     def start_break(self, goal_id: int, reason: str = "") -> None:
+        _require_id(goal_id, "goal_id")
+        _require_text(reason, "break reason")
         goal = self.get_goal(goal_id)
         if goal is None:
             raise GoalError(f"no goal with id {goal_id}")
@@ -297,6 +352,7 @@ class GoalStore:
                          "WHERE id = ?", (_utcnow(), goal_id))
 
     def end_break(self, goal_id: int) -> None:
+        _require_id(goal_id, "goal_id")
         with self._connect() as conn:
             cur = conn.execute(
                 "UPDATE goal_breaks SET ended_at = ? WHERE goal_id = ? "
@@ -314,9 +370,7 @@ class GoalStore:
     # ---- tracked items --------------------------------------------------
 
     def track_open(self, title: str, kind: str = "other") -> TrackedItem:
-        title = title.strip()
-        if not title:
-            raise GoalError("tracked item title must not be empty")
+        title = _require_text(title, "tracked item title", nonempty=True)
         if kind not in TRACK_KINDS:
             raise GoalError(f"unknown kind {kind!r}")
         now = _utcnow()
@@ -331,6 +385,7 @@ class GoalStore:
         return item
 
     def get_tracked(self, item_id: int) -> TrackedItem | None:
+        _require_id(item_id, "item_id")
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM tracked_items WHERE id = ?",
                                (item_id,)).fetchone()
@@ -358,6 +413,8 @@ class GoalStore:
         return [self._row_to_tracked(r) for r in rows]
 
     def track_close(self, item_id: int, evidence: str = "") -> TrackedItem:
+        _require_id(item_id, "item_id")
+        _require_text(evidence, "evidence")
         item = self.get_tracked(item_id)
         if item is None:
             raise GoalError(f"no tracked item with id {item_id}")
@@ -386,6 +443,12 @@ def build_goal_briefing_prompt(store: GoalStore | None = None,
     run once a morning. The agent reviews open goals and open tracked
     items, nudges on stale ones, and logs the briefing as activity.
     """
+    if store is not None and not isinstance(store, GoalStore):
+        raise GoalError(
+            f"store must be a GoalStore, got {type(store).__name__}")
+    if now is not None and not isinstance(now, datetime):
+        raise GoalError(
+            f"now must be a datetime, got {type(now).__name__}")
     store = store or GoalStore()
     now = now or datetime.now()
     active = store.list_goals(status="active")
@@ -431,6 +494,11 @@ def goal_tools(store: GoalStore | None = None) -> list[Tool]:
     def _goals_create(title: str, description: str = "",
                       parent_id: int = 0) -> dict:
         try:
+            if isinstance(parent_id, bool) or \
+                    not isinstance(parent_id, int) or parent_id < 0:
+                raise GoalError(
+                    "parent_id must be a non-negative integer id "
+                    "(0 = no parent)")
             g = st.create_goal(title, description,
                                parent_id or None)
         except GoalError as exc:

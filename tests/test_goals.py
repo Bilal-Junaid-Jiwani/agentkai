@@ -150,3 +150,87 @@ def test_goal_tools_risk_and_errors(store):
     assert out["status"] == "closed"
     listed = tools["goals_list"].run(status="active")
     assert any(g["title"] == "Learn piano" for g in listed["goals"])
+
+
+def test_malformed_goal_args_never_act_on_goal_one(store):
+    # SQLite compares True / 1.0 / "1" equal to row id 1: a malformed
+    # model argument used to silently close/log/parent onto goal #1.
+    g = store.create_goal("Real goal")
+    t = store.track_open("Real item", "delivery")
+    for bad_id in (True, 1.0, "1", [1], None):
+        with pytest.raises(GoalError):
+            store.close_goal(bad_id)
+        with pytest.raises(GoalError):
+            store.track_close(bad_id)
+        with pytest.raises(GoalError):
+            store.log_activity(bad_id, "note", "hi")
+        if bad_id is not None:  # None is the valid "no parent" value
+            with pytest.raises(GoalError):
+                store.create_goal("sub", parent_id=bad_id)
+        with pytest.raises(GoalError):
+            store.get_goal(bad_id)
+        with pytest.raises(GoalError):
+            store.get_tracked(bad_id)
+        with pytest.raises(GoalError):
+            store.start_break(bad_id)
+        with pytest.raises(GoalError):
+            store.end_break(bad_id)
+        with pytest.raises(GoalError):
+            store.recent_activity(bad_id)
+    assert store.get_goal(g.id).status == "active"
+    assert store.get_tracked(t.id).status == "open"
+    assert store.recent_activity(g.id) == []
+    assert [x.title for x in store.list_goals(top_level_only=False)] == \
+        ["Real goal"]
+
+    # Non-string text raised raw AttributeError / sqlite
+    # ProgrammingError, or was silently stored as "123".
+    for fn in (
+        lambda: store.create_goal(123),
+        lambda: store.create_goal("x", description=["a"]),
+        lambda: store.create_goal("x", description=123),
+        lambda: store.update_goal(g.id, title=["x"]),
+        lambda: store.update_goal(g.id, description=123),
+        lambda: store.log_activity(g.id, "note", 123),
+        lambda: store.close_goal(g.id, note=["done"]),
+        lambda: store.start_break(g.id, reason=["busy"]),
+        lambda: store.track_open(123),
+        lambda: store.track_close(t.id, evidence=123),
+        lambda: store.list_goals(top_level_only="false"),
+        lambda: build_goal_briefing_prompt(store, now="2026-12-26"),
+        lambda: build_goal_briefing_prompt(store="not-a-store"),
+        lambda: GoalStore(db_path=""),
+        lambda: GoalStore(db_path=123),
+    ):
+        with pytest.raises(GoalError):
+            fn()
+    assert store.get_goal(g.id).status == "active"
+    assert store.get_tracked(t.id).status == "open"
+
+    # Tool layer: clean ERROR strings, and parent_id lookalikes do not
+    # silently create a top-level (or goal-#1-parented) goal.
+    tools = {tool.name: tool for tool in goal_tools(store)}
+    for bad in (True, "1", 1.0, "", -1):
+        out = tools["goals_create"].run(title="sub", parent_id=bad)
+        assert out.startswith("ERROR:"), (bad, out)
+    assert tools["goals_close"].run(goal_id=True).startswith("ERROR:")
+    assert tools["track_close"].run(item_id=True).startswith("ERROR:")
+    assert tools["goals_create"].run(title=["x"]).startswith("ERROR:")
+    assert store.get_goal(g.id).status == "active"
+    # The documented sentinels still work: parent_id=0 = top-level.
+    out = tools["goals_create"].run(title="Top", parent_id=0)
+    assert out["ok"] is True
+    assert store.get_goal(out["id"]).parent_id is None
+
+
+def test_parent_cycle_in_db_does_not_recurse_forever(store):
+    import sqlite3
+    a = store.create_goal("A")
+    b = store.create_goal("B", parent_id=a.id)
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute("UPDATE goals SET parent_id = ? WHERE id = ?",
+                     (b.id, a.id))
+    fetched = store.get_goal(a.id)  # must terminate
+    assert fetched.title == "A"
+    assert fetched.subgoals[0].title == "B"
+    assert fetched.subgoals[0].subgoals == []

@@ -3,6 +3,33 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.75] - 2026-12-26
+
+### Fixed
+- **A malformed goal/tracked-item argument silently acted on goal
+  #1, crashed with a raw error, or was stored as `"123"`.** SQLite
+  compares `True`, `1.0` and `"1"` equal to row id 1, and the goals
+  store trusted argument types blindly (all verified before the
+  fix): `goals_close(goal_id=True)` completed the first goal,
+  `track_close(True)` closed the first tracked item,
+  `parent_id=True`/`"1"` parented a subgoal onto goal #1, and
+  activity/breaks landed on goal #1 the same way; a non-string
+  title/text raised raw `AttributeError`, a list
+  description/evidence raised sqlite's `ProgrammingError`, and an
+  int description/evidence was silently stored as `"123"`;
+  `GoalStore(db_path="")` fell through to the default
+  `~/.agentkai` database instead of the path asked for; and a
+  hand-edited parent cycle in the DB recursed until
+  `RecursionError` on every list/briefing. Ids must now be real
+  integers and text fields real strings, validated at the store
+  layer every caller goes through (the agent tools return clean
+  `ERROR: ...`, with `parent_id=0` still meaning top-level), an
+  empty/non-path `db_path` is refused, and subgoal expansion stops
+  at a repeated id. Pinned by
+  `test_malformed_goal_args_never_act_on_goal_one` and
+  `test_parent_cycle_in_db_does_not_recurse_forever` in
+  `tests/test_goals.py`; `docs/goals.md` now states the rule.
+
 ## [0.6.74] - 2026-12-25
 
 ### Fixed

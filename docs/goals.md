@@ -38,6 +38,12 @@ goal ends any open break, and a closed tracked item cannot be closed
 again (its recorded evidence is preserved). Duplicate closes raise an
 error instead of silently rewriting the outcome.
 
+Ids must be real integers and text fields real strings: a malformed
+argument such as `goal_id: true` or `"1"` is refused with an error
+instead of silently acting on goal #1 (SQLite would compare both
+equal to row id 1), and a non-string title/description/evidence is
+refused instead of crashing or being stored as `"123"`.
+
 ## The daily briefing
 
 ```bash
