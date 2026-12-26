@@ -150,6 +150,8 @@ agentkai track list
 agentkai track close 1 --evidence "Confirmed by SMS"
 </code></pre>
 <p>Goal statuses: <code>active</code>, <code>paused</code>, <code>completed</code>, <code>abandoned</code>. Activity kinds: <code>progress</code>, <code>setback</code>, <code>note</code>. Tracked-item kinds: <code>reservation</code>, <code>delivery</code>, <code>reminder</code>, <code>commitment</code>, <code>other</code>.</p>
+<p><code>completed</code> and <code>abandoned</code> are terminal: a closed goal cannot be closed again with a different outcome or put on a break, closing a goal ends any open break, and a closed tracked item cannot be closed again (its recorded evidence is preserved). Duplicate closes raise an error instead of silently rewriting the outcome.</p>
+<p>Ids must be real integers and text fields real strings: a malformed argument such as <code>goal_id: true</code> or <code>"1"</code> is refused with an error instead of silently acting on goal #1 (SQLite would compare both equal to row id 1), and a non-string title/description/evidence is refused instead of crashing or being stored as <code>"123"</code>.</p>
 <h2 id="the-daily-briefing">The daily briefing</h2>
 <pre class="codeblock" data-lang="bash"><code>agentkai goals briefing
 </code></pre>
