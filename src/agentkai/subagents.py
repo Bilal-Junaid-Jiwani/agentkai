@@ -21,6 +21,7 @@ Everything here is thread-safe: all manager state is guarded by one lock.
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 import uuid
@@ -63,13 +64,48 @@ def scoped_registry(registry: Registry,
     ``tools_subset`` is a list of tool names from the parent registry.
     ``None`` means the safe default: low-risk tools only. Unknown names
     raise :class:`KeyError` so misconfigurations fail loudly.
+
+    A bare string is refused, never iterated: ``"exec"`` is a sequence
+    of one-character strings, so iterating it would scope the child to
+    tools named ``e``, ``x``, ``e``, ``c`` if any exist — granting
+    whatever single-letter tools happen to be registered instead of
+    the one tool named. Non-string entries are refused the same way.
     """
     if tools_subset is None:
         return readonly_subset(registry)
+    if isinstance(tools_subset, (str, bytes)):
+        raise TypeError(
+            "tools_subset must be a sequence of tool names, not a "
+            f"string: {tools_subset!r}")
+    try:
+        names = list(tools_subset)
+    except TypeError:
+        raise TypeError(
+            "tools_subset must be a sequence of tool names: "
+            f"{tools_subset!r}") from None
     sub = Registry()
-    for name in tools_subset:
+    for name in names:
+        if not isinstance(name, str) or not name:
+            raise TypeError(
+                f"tool names in tools_subset must be strings: {name!r}")
         sub.register(registry.get(name))  # KeyError on unknown name
     return sub
+
+
+def _validate_timeout(timeout: float | None) -> float | None:
+    """A wait timeout is ``None`` (wait forever) or a finite,
+    non-negative number of seconds. Anything else — a string, a bool
+    (``True`` is not one second), NaN/inf, a negative — is refused
+    with :class:`ValueError` instead of crashing ``thread.join`` or
+    silently meaning something else."""
+    if timeout is None:
+        return None
+    if (isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or timeout < 0):
+        raise ValueError(
+            f"timeout must be None or a non-negative number: {timeout!r}")
+    return float(timeout)
 
 
 @dataclass
@@ -147,8 +183,12 @@ class SubagentManager:
               model_alias: str = "claude",
               system_prompt: str = CHILD_SYSTEM_PROMPT) -> str:
         """Spawn a child agent on ``task``. Returns the child id."""
-        if not task or not task.strip():
+        if not isinstance(task, str) or not task.strip():
             raise ValueError("subagent task must be a non-empty string")
+        if not isinstance(model_alias, str) or not model_alias.strip():
+            raise ValueError("model_alias must be a non-empty string")
+        if not isinstance(system_prompt, str):
+            raise ValueError("system_prompt must be a string")
         parent_registry = self.registry
         if parent_registry is None:
             from .tools import default_registry
@@ -208,6 +248,10 @@ class SubagentManager:
     # -- inspection ----------------------------------------------------
 
     def get(self, child_id: str) -> ChildRun:
+        if not isinstance(child_id, str):
+            # An unhashable id (list/dict from a malformed tool call)
+            # must read as "unknown", not crash the dict lookup.
+            raise KeyError(f"unknown subagent {child_id!r}")
         with self._lock:
             try:
                 return self._children[child_id]
@@ -230,6 +274,7 @@ class SubagentManager:
     def wait(self, child_id: str, timeout: float | None = None) -> ChildRun:
         """Block until the child finishes. Raises :class:`TimeoutError` on
         timeout, :class:`KeyError` for an unknown child."""
+        timeout = _validate_timeout(timeout)
         child = self.get(child_id)
         child.thread.join(timeout)
         if child.thread.is_alive():
@@ -247,6 +292,7 @@ class SubagentManager:
 
     def wait_all(self, timeout: float | None = None) -> None:
         """Wait for every currently-known child (best effort)."""
+        timeout = _validate_timeout(timeout)
         deadline = None if timeout is None else time.monotonic() + timeout
         for child_id in [c["child_id"] for c in self.list()]:
             remaining = None if deadline is None else max(
@@ -273,10 +319,22 @@ class SubagentManager:
         def _spawn_subagent(task: str, tools: str = "",
                             model: str = "claude") -> dict:
             """Spawn a child agent on a task. Returns its child id."""
+            if not isinstance(task, str) or not task.strip():
+                return "ERROR: task must be a non-empty string"
+            if not isinstance(tools, str):
+                return ("ERROR: tools must be a comma-separated string "
+                        "of tool names")
+            if not isinstance(model, str) or not model.strip():
+                return "ERROR: model must be a non-empty string"
             subset = ([t.strip() for t in tools.split(",") if t.strip()]
                       if tools.strip() else None)
-            child_id = mgr.spawn(task, tools_subset=subset,
-                                 model_alias=model)
+            try:
+                child_id = mgr.spawn(task, tools_subset=subset,
+                                     model_alias=model)
+            except KeyError as exc:
+                return f"ERROR: unknown tool {exc.args[0]!r}"
+            except (TypeError, ValueError) as exc:
+                return f"ERROR: {exc}"
             return {"child_id": child_id, "status": "running"}
 
         def _subagent_status(child_id: str) -> dict:
@@ -288,9 +346,11 @@ class SubagentManager:
 
         def _subagent_result(child_id: str, timeout: int = 600) -> dict:
             """Wait for a child agent and return its final text."""
+            if isinstance(timeout, bool) or not isinstance(timeout, int):
+                return "ERROR: timeout must be an integer number of seconds"
             try:
                 child = mgr.wait(child_id,
-                                 timeout=max(1, min(int(timeout), 3600)))
+                                 timeout=max(1, min(timeout, 3600)))
             except KeyError:
                 return f"ERROR: unknown subagent {child_id!r}"
             except TimeoutError:

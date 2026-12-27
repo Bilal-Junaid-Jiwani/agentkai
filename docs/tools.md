@@ -126,6 +126,23 @@ seconds, an SSE `url` must be http(s) without embedded credentials, and
 refused, never substring-matched). A server that returns a malformed
 `tools/list` or `tools/call` payload is skipped the same way.
 
+## Subagents
+
+A parent agent can delegate to child agents that run in background
+threads, each with its own run log and a *scoped* tool subset:
+read-only (low-risk) tools by default, or exactly the tools named
+explicitly — a child can never do more than its parent allowed, and
+the permission gate is inherited, never widened. The parent gets
+four tools: `spawn_subagent` (task, optional comma-separated tool
+names, optional model), `subagent_status`, `subagent_result`
+(wait, then final text) and `cancel_subagent`.
+
+Arguments are validated before anything spawns: the task and model
+must be non-empty strings, the tool subset must be a list of exact
+tool names (a bare string is refused, never read character by
+character), timeouts must be real numbers, and an unknown child id
+or tool name returns a clean `ERROR: ...` instead of crashing.
+
 ## Writing your own tool
 
 ```python

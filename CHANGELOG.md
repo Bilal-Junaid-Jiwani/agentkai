@@ -3,6 +3,28 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.76] - 2026-12-27
+
+### Fixed
+- **A string tool subset scoped a subagent to single-letter tools,
+  and malformed subagent arguments crashed or leaked raw errors.**
+  `scoped_registry(registry, "ex")` iterated the string and granted
+  the child tools named `e` and `x` (verified before the fix) — a
+  bare string subset now raises `TypeError` instead of being read
+  character by character, and non-string subset entries are refused
+  the same way. `spawn(task=123)` raised a raw `AttributeError`
+  (task/model/system-prompt types are now validated up front), an
+  unhashable `child_id` (list/dict from a malformed tool call)
+  crashed the status/result/cancel tools with `TypeError` instead
+  of reading as unknown, and `wait` timeouts accepted bools,
+  strings and negatives that crashed or silently meant something
+  else. The four subagent tools now return clean `ERROR: ...`
+  strings for malformed task/tools/model/timeout arguments and for
+  unknown tool names, and spawn nothing. Pinned by
+  `test_malformed_subagent_args_never_scope_or_crash` in
+  `tests/test_subagents.py`; `docs/tools.md` now documents the
+  subagent tools and the validation rule.
+
 ## [0.6.75] - 2026-12-26
 
 ### Fixed

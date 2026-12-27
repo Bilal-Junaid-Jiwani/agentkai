@@ -266,3 +266,64 @@ def test_spawn_subagent_tool_explicit_subset(tmp_path):
                                              tools="exec, write_file")
     child = mgr.wait(out["child_id"], timeout=10)
     assert sorted(child.tool_names) == ["exec", "write_file"]
+
+
+def test_malformed_subagent_args_never_scope_or_crash(tmp_path):
+    """A bare-string tool subset used to be iterated character by
+    character (``"ex"`` granted tools named ``e`` and ``x``), a
+    non-string task crashed with AttributeError, an unhashable
+    child_id crashed the status/result/cancel tools, and malformed
+    timeouts crashed or silently meant something else. All of it now
+    fails cleanly and spawns nothing."""
+    r = make_registry()
+    for name in ("e", "x"):
+        r.register(Tool(name=name, description=name,
+                        json_schema={"type": "object"}, risk="high",
+                        func=lambda: {}))
+    with pytest.raises(TypeError):
+        scoped_registry(r, "ex")          # never grants e + x
+    with pytest.raises(TypeError):
+        scoped_registry(r, "exec")        # never read char by char
+    with pytest.raises(TypeError):
+        scoped_registry(r, ["exec", 123])  # non-string entry
+    with pytest.raises(TypeError):
+        scoped_registry(r, 123)           # not a sequence at all
+
+    mgr = make_manager(tmp_path, [])
+    with pytest.raises(ValueError):
+        mgr.spawn(123)
+    with pytest.raises(ValueError):
+        mgr.spawn("hi", model_alias=123)
+    with pytest.raises(ValueError):
+        mgr.spawn("hi", system_prompt=123)
+    with pytest.raises(ValueError):
+        mgr.wait("nope", timeout="10")
+    with pytest.raises(ValueError):
+        mgr.wait("nope", timeout=True)
+    with pytest.raises(ValueError):
+        mgr.wait("nope", timeout=-1)
+    with pytest.raises(KeyError):
+        mgr.status([])
+    assert mgr.list() == []
+
+    registry = Registry()
+    mgr.register_tools(registry)
+    spawn = registry.get("spawn_subagent").run
+    for bad in ({"task": 123}, {"task": "hi", "tools": 123},
+                {"task": "hi", "tools": ["exec"]},
+                {"task": "hi", "tools": "nope"},
+                {"task": "hi", "model": 123}, {"task": "  "}):
+        out = spawn(**bad)
+        assert isinstance(out, str) and out.startswith("ERROR:"), bad
+    assert mgr.list() == []  # nothing spawned by any malformed call
+
+    for tool, kwargs in (
+            ("subagent_status", {"child_id": []}),
+            ("cancel_subagent", {"child_id": {}}),
+            ("subagent_result", {"child_id": "nope", "timeout": "abc"}),
+            ("subagent_result", {"child_id": "nope", "timeout": None}),
+            ("subagent_result", {"child_id": "nope", "timeout": True}),
+            ("subagent_result", {"child_id": [], "timeout": 1})):
+        out = registry.get(tool).run(**kwargs)
+        assert isinstance(out, str) and out.startswith("ERROR:"), kwargs
+        assert "AttributeError" not in out and "TypeError" not in out
