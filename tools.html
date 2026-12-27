@@ -118,6 +118,8 @@
 </li>
 <li><a href="#mcp-servers">MCP servers</a>
 </li>
+<li><a href="#subagents">Subagents</a>
+</li>
 <li><a href="#writing-your-own-tool">Writing your own tool</a>
 </li>
 </ul>
@@ -186,6 +188,20 @@
 }
 </code></pre>
 <p>On startup the agent connects every configured server (stdio or SSE), lists its tools, and exposes them as <code>mcp_&lt;server&gt;_&lt;tool&gt;</code>. A server that fails to start is skipped with a warning — one bad server can't take down the agent.</p>
+<h2 id="subagents">Subagents</h2>
+<p>A parent agent can delegate to child agents that run in background
+threads, each with its own run log and a <em>scoped</em> tool subset:
+read-only (low-risk) tools by default, or exactly the tools named
+explicitly — a child can never do more than its parent allowed, and
+the permission gate is inherited, never widened. The parent gets
+four tools: <code>spawn_subagent</code> (task, optional comma-separated tool
+names, optional model), <code>subagent_status</code>, <code>subagent_result</code>
+(wait, then final text) and <code>cancel_subagent</code>.</p>
+<p>Arguments are validated before anything spawns: the task and model
+must be non-empty strings, the tool subset must be a list of exact
+tool names (a bare string is refused, never read character by
+character), timeouts must be real numbers, and an unknown child id
+or tool name returns a clean <code>ERROR: ...</code> instead of crashing.</p>
 <h2 id="writing-your-own-tool">Writing your own tool</h2>
 <pre class="codeblock" data-lang="python"><code>from agentkai.tools import Tool
 
@@ -220,6 +236,8 @@ tool = Tool(
 <li><a href="#the-permission-gate">The permission gate</a>
 </li>
 <li><a href="#mcp-servers">MCP servers</a>
+</li>
+<li><a href="#subagents">Subagents</a>
 </li>
 <li><a href="#writing-your-own-tool">Writing your own tool</a>
 </li>
