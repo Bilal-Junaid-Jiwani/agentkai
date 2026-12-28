@@ -327,6 +327,40 @@ async def test_cancelled_run_still_closes_event_stream():
 
 
 @pytest.mark.asyncio
+async def test_every_run_path_emits_run_finished():
+    """Issue #1, remaining paths: model resolution used to run before
+    _run_agent's try (an empty alias raised ValueError out of it,
+    before run_started) and result projection after it (a malformed
+    result — events_path/text None — raised AttributeError), both
+    leaving the run "running" forever with the SSE stream pinging.
+    Every path must now end with exactly one run_finished (error)."""
+    from types import SimpleNamespace
+
+    class _BadResultAgent:
+        on_event = None
+
+        def run(self, prompt, _unused=None, on_text=None):
+            return SimpleNamespace(text=None, status="done", error="",
+                                   events_path=None)
+
+    for factory, model in ((lambda m, g: _BadResultAgent(), "fake"),
+                           (_fake_factory, ""),
+                           (_fake_factory, None)):
+        app = create_app(TOKEN, agent_factory=factory)
+        store = app.state.store
+        run_id = store.create_run("hello", model or "")
+        # must not raise: the failure becomes error + run_finished
+        await _run_agent(app, store, run_id, "hello", model)
+        assert store.get_run(run_id)["status"] == "error"
+        events = store.get_events(run_id)
+        types = [e["type"] for e in events]
+        assert types.count("run_finished") == 1, types
+        assert types[-1] == "run_finished"
+        assert events[-1]["data"]["status"] == "error"
+        assert "error" in types
+
+
+@pytest.mark.asyncio
 async def test_models_endpoint():
     async with client() as c:
         body = (await c.get(f"/api/models?token={TOKEN}")).json()

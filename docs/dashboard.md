@@ -37,6 +37,10 @@ The backend is FastAPI; the frontend is a small dependency-free SPA in
 `src/agentkai/dashboard/static/`. Runs emit an append-only event log
 (`~/.agentkai/runs/<run_id>/events.jsonl`); the dashboard replays and
 live-streams those events over Server-Sent Events.
+Every chat run ends with exactly one `run_finished` event
+(`done`/`error`/`cancelled`) — including a bad model alias, a
+provider/config failure, a malformed agent result, or cancellation —
+so the event stream always closes instead of pinging forever.
 
 The chat page drives the real agent loop (`agentkai.agent.Agent`) — the
 API contract (`src/agentkai/dashboard/API.md`) documents every endpoint

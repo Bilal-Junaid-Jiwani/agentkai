@@ -275,10 +275,6 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
         # Called from the agent worker thread: hop onto the event loop.
         loop.call_soon_threadsafe(store.append, run_id, etype, data)
 
-    resolved = resolve_model(model_alias)
-    store.append(run_id, "run_started",
-                 {"prompt": prompt, "model": resolved})
-
     # -- permission gate: "ask" becomes an approval card in the chat UI --
     risk_by_tool: dict[str, str] = {}
 
@@ -337,6 +333,17 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
         emit("message_delta", {"role": "assistant", "text": delta})
 
     try:
+        # Model resolution lives INSIDE the try on purpose: an empty /
+        # non-string alias raises ValueError in resolve_model, and that
+        # used to escape _run_agent before run_started — leaving the
+        # run "running" forever with its SSE stream pinging (the
+        # issue #1 symptom). Inside the try it closes the run with an
+        # error event + run_finished instead. Every path out of this
+        # function must emit run_finished exactly once.
+        resolved = resolve_model(model_alias)
+        store.append(run_id, "run_started",
+                     {"prompt": prompt, "model": resolved})
+
         # Provider-key precheck lives INSIDE the try on purpose: a
         # ProviderConfig.load() failure (e.g. a malformed config.yaml —
         # `providers:` as a string instead of a mapping raises
@@ -359,6 +366,27 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
         # before the loop starts so tool calls stream as they execute.
         agent.on_event = on_agent_event
         result = await asyncio.to_thread(agent.run, prompt, None, on_text)
+
+        # Result projection also lives INSIDE the try: a malformed
+        # result (events_path/text None from a broken factory or
+        # provider) used to raise here, after the try — again leaving
+        # the run "running" forever with no run_finished (issue #1).
+        store.annotate(run_id, agent_run_id=result.events_path.parent.name)
+
+        if deltas_seen == 0 and result.text.strip():
+            # Provider didn't stream (or text came only from tool flow):
+            # deliver the final text as one honest message event.
+            store.append(run_id, "message",
+                         {"role": "assistant", "text": result.text})
+
+        if result.status == "done":
+            store.append(run_id, "run_finished", {"status": "done"})
+            store.finish(run_id, "done")
+        else:
+            msg = result.error or f"run {result.status}"
+            store.append(run_id, "error", {"message": msg})
+            store.append(run_id, "run_finished", {"status": "error"})
+            store.finish(run_id, "error")
     except asyncio.CancelledError:
         # CancelledError is a BaseException, so the `except Exception`
         # below never sees it: without this, a run cancelled mid-flight
@@ -376,23 +404,6 @@ async def _run_agent(app: FastAPI, store: RunStore, run_id: str,
         store.append(run_id, "run_finished", {"status": "error"})
         store.finish(run_id, "error")
         return
-
-    store.annotate(run_id, agent_run_id=result.events_path.parent.name)
-
-    if deltas_seen == 0 and result.text.strip():
-        # Provider didn't stream (or text came only from tool flow):
-        # deliver the final text as one honest message event.
-        store.append(run_id, "message",
-                     {"role": "assistant", "text": result.text})
-
-    if result.status == "done":
-        store.append(run_id, "run_finished", {"status": "done"})
-        store.finish(run_id, "done")
-    else:
-        msg = result.error or f"run {result.status}"
-        store.append(run_id, "error", {"message": msg})
-        store.append(run_id, "run_finished", {"status": "error"})
-        store.finish(run_id, "error")
 
 
 # --------------------------------------------------------------------------

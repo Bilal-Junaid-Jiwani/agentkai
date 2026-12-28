@@ -3,6 +3,25 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.77] - 2026-12-28
+
+### Fixed
+- **Two dashboard paths still left a chat run "running" forever with
+  its event stream pinging (issue #1, remaining paths).** The agent
+  raise, config-load and cancellation paths already emitted
+  `run_finished`, but model resolution ran *before* the try block —
+  an empty/non-string model alias raised `ValueError` out of
+  `_run_agent` before `run_started` — and the result projection ran
+  *after* it, so a malformed result (`events_path`/`text` is `None`
+  from a broken factory or provider) raised `AttributeError` with
+  the run still marked running (both verified before the fix).
+  Resolution and projection now live inside the same try, so every
+  path out of `_run_agent` emits exactly one `run_finished`
+  (`done`/`error`/`cancelled`) and the SSE stream always closes.
+  Pinned by `test_every_run_path_emits_run_finished` in
+  `tests/test_dashboard.py`; `docs/dashboard.md` now states the
+  guarantee.
+
 ## [0.6.76] - 2026-12-27
 
 ### Fixed

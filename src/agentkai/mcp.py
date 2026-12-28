@@ -45,7 +45,7 @@ from .tools import Tool
 
 DEFAULT_CONFIG = Path("~/.agentkai/mcp.json").expanduser()
 DEFAULT_TIMEOUT = 30
-CLIENT_INFO = {"name": "agentkai", "version": "0.6.76"}
+CLIENT_INFO = {"name": "agentkai", "version": "0.6.77"}
 PROTOCOL_VERSION = "2024-11-05"
 
 
