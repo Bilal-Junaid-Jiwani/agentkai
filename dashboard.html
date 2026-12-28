@@ -139,7 +139,12 @@ agentkai dashboard --port 9000
 </li>
 </ul>
 <h2 id="under-the-hood">Under the hood</h2>
-<p>The backend is FastAPI; the frontend is a small dependency-free SPA in <code>src/agentkai/dashboard/static/</code>. Runs emit an append-only event log (<code>~/.agentkai/runs/&lt;run_id&gt;/events.jsonl</code>); the dashboard replays and live-streams those events over Server-Sent Events.</p>
+<p>The backend is FastAPI; the frontend is a small dependency-free SPA in <code>src/agentkai/dashboard/static/</code>. Runs emit an append-only event log (<code>~/.agentkai/runs/&lt;run_id&gt;/events.jsonl</code>); the dashboard replays and live-streams those events over Server-Sent Events. Every chat run
+ends with exactly one <code>run_finished</code> event
+(<code>done</code>/<code>error</code>/<code>cancelled</code>) — including a
+bad model alias, a provider/config failure, a malformed agent result,
+or cancellation — so the event stream always closes instead of
+pinging forever.</p>
 <p>Honest v1 note: the chat page currently streams from a stubbed run simulation while the real agent-core wiring lands — the API contract (<code>src/agentkai/dashboard/API.md</code>) is stable and won't change when the real loop is plugged in. Scheduler and memory pages already read the real stores.</p>
 <h2 id="api">API</h2>
 <p>The full endpoint contract is documented in <code>src/agentkai/dashboard/API.md</code> (installed with the package): auth, event shapes, and every <code>/api/*</code> endpoint, plus the planned additions (memory editing, approval cards). Scheduler job management (create, delete, manual run) shipped in v0.2.0 and is documented there too.</p>
