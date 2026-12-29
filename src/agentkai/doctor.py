@@ -24,7 +24,6 @@ from typing import Sequence
 from .dashboard.server import DEFAULT_MODEL_ALIAS, STATIC_DIR
 from .media import LocalSDProvider, MediaError, SD_BASE_URL, \
     select_image_provider
-from .memory import Memory
 from .providers import ALIASES, ProviderConfig, resolve_model
 from .tools import default_registry
 
@@ -53,7 +52,18 @@ def run_checks(home: Path | None = None) -> list[Check]:
     Each check is defensive: nothing here may raise. An unexpected error
     becomes a [FAIL] check with the exception text as detail.
     """
-    home = Path(home).expanduser() if home else _home()
+    if home is None:
+        home = _home()
+    elif isinstance(home, (str, Path)) and str(home).strip():
+        home = Path(home).expanduser()
+    else:
+        # An explicit empty/non-path home must not fall through to the
+        # real agent home: doctor would then report on (and, before
+        # the memory fix, create directories in) a home nobody asked
+        # it to check. The goals store learned the same lesson for
+        # db_path="" in 0.6.75.
+        raise ValueError(
+            f"doctor home must be a non-empty path, got {home!r}")
     checks: list[Check] = []
 
     def add(name: str, fn) -> None:
@@ -188,9 +198,24 @@ def _check_scheduler(home: Path) -> Check:
 
 
 def _check_memory(home: Path) -> Check:
-    mem = Memory(home / "memory")
-    n = sum(1 for _ in mem.root.rglob("*.md"))
-    return Check("memory", "ok", f"{n} markdown file(s) under {mem.root}")
+    # Read-only, like every other check: do NOT instantiate Memory
+    # here — its constructor mkdirs the root, so doctor used to
+    # create ~/.agentkai/memory on a machine that had never run the
+    # agent, then report "ok, 0 markdown files" for the tree it had
+    # just made (while the home check above it said the home did not
+    # exist yet). A missing tree is a first-run warn, matching the
+    # config/scheduler checks; a file where the tree belongs is a
+    # fail with a readable reason, not a raw FileExistsError.
+    root = home / "memory"
+    if not root.exists():
+        return Check("memory", "warn",
+                     f"{root} does not exist yet "
+                     "(first run will create it)")
+    if not root.is_dir():
+        return Check("memory", "fail",
+                     f"{root} exists but is not a directory")
+    n = sum(1 for f in root.rglob("*.md") if f.is_file())
+    return Check("memory", "ok", f"{n} markdown file(s) under {root}")
 
 
 def _check_tools() -> Check:

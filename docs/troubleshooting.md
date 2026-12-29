@@ -10,7 +10,10 @@ It checks the config file, provider keys, the model layer (LiteLLM and
 its runtime imports), the scheduler database, memory tree, tool
 registry, image media providers, and the bundled dashboard assets, then
 prints one `[OK]`/`[WARN]`/`[FAIL]` line per check (exit code 1 when
-anything fails). `--json` gives a machine-readable report.
+anything fails). `--json` gives a machine-readable report. Doctor is
+read-only: it never creates the agent home or memory tree it is
+checking — on a first-run machine those report `[WARN]` (not present
+yet) and nothing is written.
 
 ## Install / CLI
 

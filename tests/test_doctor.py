@@ -169,3 +169,42 @@ def test_cli_doctor_json_flag(tmp_path, monkeypatch):
     result = runner.invoke(cli_mod.app, ["doctor", "--json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["checks"][0]["name"] == "home"
+
+
+def test_doctor_is_read_only_on_first_run_home(tmp_path, monkeypatch):
+    """Doctor must not create the home it is checking: the memory
+    check used to instantiate Memory (whose constructor mkdirs), so a
+    first-run doctor created ~/.agentkai/memory and reported it ok."""
+    _scrub_keys(monkeypatch)
+    home = tmp_path / "does-not-exist"
+    checks = {c.name: c for c in run_checks(home)}
+    assert not home.exists()
+    assert checks["memory"].status == "warn"
+    assert "does not exist yet" in checks["memory"].detail
+
+
+def test_memory_check_counts_files_and_flags_file_in_place_of_tree(
+        tmp_path, monkeypatch):
+    _scrub_keys(monkeypatch)
+    (tmp_path / "memory" / "people").mkdir(parents=True)
+    (tmp_path / "memory" / "SOUL.md").write_text("# soul\n")
+    (tmp_path / "memory" / "people" / "a.md").write_text("# a\n")
+    checks = {c.name: c for c in run_checks(tmp_path)}
+    assert checks["memory"].status == "ok"
+    assert "2 markdown file(s)" in checks["memory"].detail
+
+    home2 = tmp_path / "second"
+    home2.mkdir()
+    (home2 / "memory").write_text("not a directory")
+    checks = {c.name: c for c in run_checks(home2)}
+    assert checks["memory"].status == "fail"
+    assert "not a directory" in checks["memory"].detail
+
+
+def test_doctor_refuses_empty_or_nonpath_home(tmp_path, monkeypatch):
+    """An explicit empty home must not silently check the real one."""
+    _scrub_keys(monkeypatch)
+    monkeypatch.setenv("AGENTKAI_HOME", str(tmp_path))
+    for bad in ("", "   ", 0, False, 123, ["x"]):
+        with pytest.raises(ValueError, match="non-empty path"):
+            run_checks(bad)

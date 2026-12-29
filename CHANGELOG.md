@@ -3,6 +3,26 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.78] - 2026-12-29
+
+### Fixed
+- **`agentkai doctor` created the memory tree it was checking, then
+  reported it healthy.** Doctor is documented read-only, but the
+  memory check instantiated `Memory`, whose constructor `mkdir`s its
+  root — so on a machine that had never run the agent, doctor created
+  `~/.agentkai/memory` and reported `[OK] memory: 0 markdown files`
+  for the tree it had just made, directly under a home check saying
+  the home did not exist yet (verified before the fix); a plain file
+  where the tree belongs surfaced as a raw `FileExistsError`. The
+  check now inspects the tree without constructing the store: a
+  missing tree is a first-run `[WARN]` like the config/scheduler
+  checks, a non-directory is a readable `[FAIL]`, and doctor writes
+  nothing. An explicit empty/non-path `run_checks(home=...)` also no
+  longer falls through to checking the real agent home. Pinned by
+  `test_doctor_is_read_only_on_first_run_home` in
+  `tests/test_doctor.py`; `docs/troubleshooting.md` now states the
+  read-only guarantee.
+
 ## [0.6.77] - 2026-12-28
 
 ### Fixed
