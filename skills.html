@@ -143,6 +143,8 @@ agentkai skills remove my-skill
 <ul>
 <li><strong>OAuth tokens expire</strong> (usually ~1 hour). Gmail, Calendar, and Spotify skills read the token fresh on every call, so rotate the file/env var — but AgentKai does <strong>not</strong> do the OAuth dance for you. Long-lived setups need a refresh-token flow you run yourself.
 </li>
+<li><strong>Token files must hold a plain string.</strong> Only a string <code>access_token</code>/<code>token</code> in a <code>*_token.json</code> file counts as a credential; a list, number, or nested object (or a file that isn't valid UTF-8/JSON) reads as "not configured" — it is never turned into an invented key and sent to the provider. The not-configured error names the exact token file path the skill reads, including under a custom <code>$AGENTKAI_HOME</code>.
+</li>
 <li><strong>Paid APIs cost real money.</strong> <code>media</code> (OpenAI images) and any LLM provider bill your key per call; the tools say so and ask first.
 </li>
 <li><strong>Pluggable, not magic.</strong> <code>shopping</code> and <code>travel</code> search need a provider <em>you</em> register (see their SKILL.md for the 10-line pattern). Only OpenFoodFacts groceries and OpenSky flight tracking are bundled and real.
