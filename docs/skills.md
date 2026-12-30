@@ -48,6 +48,12 @@ SKILL.md (`agentkai skills show <name>`).
   skills read the token fresh on every call, so rotate the file/env var —
   but AgentKai does **not** do the OAuth dance for you. Long-lived setups
   need a refresh-token flow you run yourself.
+- **Token files must hold a plain string.** Only a string
+  `access_token`/`token` in a `*_token.json` file counts as a credential;
+  a list, number, or nested object (or a file that isn't valid UTF-8/JSON)
+  reads as "not configured" — it is never turned into an invented key and
+  sent to the provider. The not-configured error names the exact token
+  file path the skill reads, including under a custom `$AGENTKAI_HOME`.
 - **Paid APIs cost real money.** `media` (OpenAI images) and any LLM
   provider bill your key per call; the tools say so and ask first.
 - **Pluggable, not magic.** `shopping` and `travel` search need a

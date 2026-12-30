@@ -3,6 +3,36 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.79] - 2026-12-30
+
+### Fixed
+- **Bundled skills invented API keys from malformed token files,
+  crashed on non-UTF-8 ones, and pointed at the wrong token path
+  under a custom home.** Every token-backed bundled skill (GitHub,
+  Gmail, Calendar, Spotify, Payments) reads its credential through
+  `skills_bundle/_common.py`, which trusted the `*_token.json`
+  shape blindly (all verified before the fix): a list/int/bool/dict
+  `access_token` was `str()`-ed into a bogus key (`"['sk-...']"`,
+  `"123456"`, `"True"`) and sent to the provider as the Bearer
+  credential — the exact bug 0.6.74 fixed for media/voice, missed
+  here; a token file that was not valid UTF-8 raised
+  `UnicodeDecodeError` out of every skill tool instead of reading
+  as "not configured"; a non-dict config or a numeric/list/
+  whitespace-only `home` crashed or resolved to a nonsense
+  directory; and the not-configured error rebuilt the token path
+  as `~/<home-dir-name>/<file>`, so with `$AGENTKAI_HOME=/srv/agent-home`
+  it told the user to create `~/agent-home/github_token.json`, a
+  file no skill would ever read. Only a real string token counts
+  now (a malformed `access_token` no longer shadows a usable
+  `token`), unreadable/malformed token files degrade to the honest
+  not-configured error, malformed home config falls through to
+  `$AGENTKAI_HOME`/the default home, and the error names the exact
+  path the skill reads. Pinned by
+  `test_malformed_token_file_never_invents_a_key`,
+  `test_malformed_home_config_degrades_instead_of_crashing` and
+  `test_auth_error_names_the_token_path_actually_read` in
+  `tests/test_skills.py`; `docs/skills.md` now states the rule.
+
 ## [0.6.78] - 2026-12-29
 
 ### Fixed

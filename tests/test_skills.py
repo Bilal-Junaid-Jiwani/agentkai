@@ -13,6 +13,7 @@ from agentkai.skills import (
     parse_skill_md,
     remove_skill,
 )
+from agentkai.skills_bundle._common import auth_error, get_token, home_dir
 from agentkai.skills_bundle._http import HttpClient, HttpError
 
 
@@ -825,3 +826,46 @@ def test_list_skills_flags_unverifiable_manifest(home_env, tmp_path):
     rows = {r["name"]: r for r in list_skills()}
     assert "error" in rows["myskill"]
     assert "manifest" in rows["myskill"]["error"]
+
+
+# ---- bundled-skill token/home handling (0.6.79) ------------------------------
+
+def test_malformed_token_file_never_invents_a_key(home_env):
+    """A non-string token value must read as "not configured", never
+    be str()-ed into a Bearer credential sent to the provider; a
+    non-UTF-8 token file must not crash the tool either."""
+    token_file = home_env / "github_token.json"
+    for payload in ('{"access_token": ["sk-real"]}',
+                    '{"access_token": 123456}',
+                    '{"access_token": true}',
+                    '{"token": {"nested": "oauth"}}',
+                    '{"access_token": "   "}'):
+        token_file.write_text(payload)
+        assert get_token({"home": home_env}, "GITHUB_TOKEN",
+                         "github_token.json") is None, payload
+    token_file.write_bytes(b'\xff\xfe{"access_token": "x"}')
+    assert get_token({"home": home_env}, "GITHUB_TOKEN",
+                     "github_token.json") is None
+    # A malformed access_token does not shadow a usable token, and a
+    # real string token still works (stripped).
+    token_file.write_text(
+        '{"access_token": 123, "token": "  real-token  "}')
+    assert get_token({"home": home_env}, "GITHUB_TOKEN",
+                     "github_token.json") == "real-token"
+
+
+def test_malformed_home_config_degrades_instead_of_crashing(home_env,
+                                                            monkeypatch):
+    for config in ({"home": 123}, {"home": ["/tmp"]}, {"home": "   "},
+                   "not-a-dict", 123):
+        assert home_dir(config) == home_env, config
+    assert home_dir({"home": home_env}) == home_env
+    monkeypatch.setenv("AGENTKAI_HOME", "   ")
+    assert home_dir(None).name == ".agentkai"
+
+
+def test_auth_error_names_the_token_path_actually_read(home_env):
+    # With a custom $AGENTKAI_HOME the old message pointed at
+    # ~/<dir-name>/..., a file no skill would ever look at.
+    message = auth_error("github", "GITHUB_TOKEN", "github_token.json")
+    assert str(home_env / "github_token.json") in message
