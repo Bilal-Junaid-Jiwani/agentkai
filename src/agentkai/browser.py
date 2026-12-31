@@ -159,6 +159,25 @@ def _validate_url(url: str) -> str:
     return url
 
 
+def _clamp_text_chars(value: Any) -> int:
+    """A usable page-text limit from a model-supplied ``max_chars``.
+
+    Numeric strings are accepted (weak providers send them), but a
+    bool, ``None``, a list, NaN/infinity or non-numeric text is a
+    clean :class:`BrowserError` — never a raw ``ValueError`` /
+    ``TypeError`` / ``OverflowError`` out of ``int()``, and never
+    ``True`` silently meaning "256 chars".
+    """
+    if isinstance(value, bool) or value is None:
+        raise BrowserError(f"max_chars must be a number, got {value!r}")
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        raise BrowserError(
+            f"max_chars must be a number, got {value!r}") from None
+    return max(256, min(number, 50_000))
+
+
 def _unique_path(directory: Path, filename: str) -> Path:
     """Pick a non-colliding path inside *directory* for *filename*."""
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name)[:80] or "download"
@@ -375,12 +394,14 @@ class BrowserSession:
 
     # -- reading --------------------------------------------------------
 
-    def snapshot(self) -> dict:
+    def snapshot(self, max_chars: int = SNAPSHOT_TEXT_CHARS) -> dict:
         """Accessible snapshot: interactive elements with refs + page text.
 
         Refs (``e1``, ``e2``, ...) can be passed to click/fill/press.
         Refreshing the snapshot (or navigating) invalidates old refs.
+        ``max_chars`` bounds the returned page text (256–50,000).
         """
+        limit = _clamp_text_chars(max_chars)
         self.ensure_started()
         handles = self._page.query_selector_all(_INTERACTIVE_SELECTOR)
         elements: list[dict] = []
@@ -410,8 +431,8 @@ class BrowserSession:
             "url": self._page.url,
             "title": self._page.title(),
             "elements": elements,
-            "text": text[:SNAPSHOT_TEXT_CHARS],
-            "text_truncated": len(text) > SNAPSHOT_TEXT_CHARS,
+            "text": text[:limit],
+            "text_truncated": len(text) > limit,
         }
 
     def read(self, max_chars: int = SNAPSHOT_TEXT_CHARS) -> dict:
@@ -421,7 +442,7 @@ class BrowserSession:
             text = self._page.inner_text("body")
         except Exception as exc:  # noqa: BLE001
             raise BrowserError(f"could not read page text: {exc}") from exc
-        limit = max(256, min(int(max_chars), 50_000))
+        limit = _clamp_text_chars(max_chars)
         return {
             "url": self._page.url,
             "title": self._page.title(),
@@ -575,9 +596,11 @@ def browser_tools(session: BrowserSession) -> list[Tool]:
         return session.goto(url)
 
     def _read(max_chars: int = SNAPSHOT_TEXT_CHARS) -> dict:
-        snap = session.snapshot()
+        # The limit must reach the snapshot itself: snapshot() used to
+        # truncate to SNAPSHOT_TEXT_CHARS first, so asking for more
+        # than 4,000 chars silently returned 4,000 anyway.
+        snap = session.snapshot(_clamp_text_chars(max_chars))
         text = snap["text"]
-        limit = max(256, min(int(max_chars), 50_000))
         lines = [
             f"[{e['ref']}] <{e['tag']}> {e['label']}"
             + (f" ({e['detail']})" if e["detail"] else "")
@@ -588,8 +611,8 @@ def browser_tools(session: BrowserSession) -> list[Tool]:
             "title": snap["title"],
             "elements": "\n".join(lines),
             "elements_truncated": len(snap["elements"]) > 100,
-            "text": text[:limit],
-            "text_truncated": snap["text_truncated"] or len(text) > limit,
+            "text": text,
+            "text_truncated": snap["text_truncated"],
             "hint": "click/fill with a ref like 'e3', a CSS selector, or visible text",
         }
 
@@ -631,7 +654,8 @@ def browser_tools(session: BrowserSession) -> list[Tool]:
             name="browser_read",
             description=(
                 "Read the current page: interactive elements listed with refs "
-                "(e1, e2, ...) plus the visible page text."
+                "(e1, e2, ...) plus the visible page text. max_chars bounds "
+                "the text (default 4000, up to 50000)."
             ),
             json_schema={
                 "type": "object",

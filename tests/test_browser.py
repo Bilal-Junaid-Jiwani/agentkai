@@ -417,6 +417,29 @@ def test_snapshot_lists_refs(session, tools):
     assert "hint" in out
 
 
+def test_browser_read_max_chars_actually_reaches_the_page(session, tools):
+    # Regression (0.6.80): _read truncated the snapshot's already
+    # 4,000-char text, so max_chars=20000 silently returned 4,000.
+    session.ensure_started()
+    session._page.body_text = "x" * 20_000
+    out = tools["browser_read"].run(max_chars=20_000)
+    assert len(out["text"]) == 20_000
+    assert out["text_truncated"] is False
+    out = tools["browser_read"].run(max_chars=1_000)
+    assert len(out["text"]) == 1_000
+    assert out["text_truncated"] is True
+    # Numeric strings from weak providers still work; the 50k cap holds.
+    out = tools["browser_read"].run(max_chars="999999")
+    assert len(out["text"]) == 20_000
+    # Malformed limits are a clean error, never a raw int() traceback
+    # type or True silently meaning 256 chars.
+    for bad in ("abc", None, True, [1], float("nan"), float("inf")):
+        out = tools["browser_read"].run(max_chars=bad)
+        assert out.startswith("ERROR: BrowserError: max_chars"), bad
+    with pytest.raises(B.BrowserError, match="max_chars"):
+        session.read("abc")  # type: ignore[arg-type]
+
+
 def test_snapshot_invalidates_refs_on_navigation(session):
     session.snapshot()
     assert "e1" in session._refs

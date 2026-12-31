@@ -10,7 +10,7 @@ browser profile, so signing in once keeps working across runs.
 | Tool | What it does |
 |---|---|
 | `browser_goto` | Navigate to a URL (http/https only; credentials-in-URL and non-public hosts rejected) |
-| `browser_read` | Read the rendered page as text |
+| `browser_read` | Read the rendered page as text (`max_chars` bounds the text: default 4,000, up to 50,000) |
 | `browser_click` | Click an element (by selector or visible text) |
 | `browser_fill` | Fill a form field |
 | `browser_screenshot` | Capture a screenshot to a file |

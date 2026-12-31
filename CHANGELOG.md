@@ -3,6 +3,26 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.80] - 2026-12-31
+
+### Fixed
+- **`browser_read` ignored `max_chars` above 4,000, and malformed
+  limits leaked raw `int()` errors.** The tool truncated the
+  snapshot's text to the requested limit, but `snapshot()` had
+  already truncated that text to 4,000 chars — so asking for
+  `max_chars=20000` on a long page silently returned 4,000 chars
+  with `text_truncated: true`, and there was no way to read past
+  the cap even though `BrowserSession.read()` supports 50,000
+  (verified before the fix). The limit now reaches the snapshot
+  itself (`snapshot(max_chars=...)`, clamped 256–50,000), so the
+  full requested text comes back. A malformed limit (`"abc"`,
+  `None`, a list, NaN/infinity) is a clean `BrowserError` instead
+  of a raw `ValueError`/`TypeError`/`OverflowError`, and `True` no
+  longer silently means 256 chars; numeric strings from weak
+  providers still work. Pinned by
+  `test_browser_read_max_chars_actually_reaches_the_page` in
+  `tests/test_browser.py`; `docs/browser.md` now states the limit.
+
 ## [0.6.79] - 2026-12-30
 
 ### Fixed
