@@ -155,6 +155,7 @@ agentkai scheduler run-once morning-brief   # run now, ignore schedule
 agentkai scheduler run-due                  # run everything currently due
 agentkai scheduler remove remind-call
 </code></pre>
+<p>Schedules and job fields are validated when a job is added — an invalid cron spec, an impossible date such as <code>0 0 31 2 *</code>, a blank name, an unknown job type, or a malformed prompt/command/model is rejected with a clean error instead of being stored. If a corrupt row is already in the database, <code>run-due</code> skips that one job instead of aborting the whole sweep — the healthy jobs still fire. A stored timestamp without a timezone is read as local time.</p>
 <h2 id="safety-unattended-jobs-cant-ask">Safety: unattended jobs can't ask</h2>
 <p>A scheduled job runs without you watching, so it can <strong>never prompt</strong>. The unattended permission policy is fixed:</p>
 <ul>
