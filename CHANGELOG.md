@@ -3,6 +3,28 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.81] - 2027-01-01
+
+### Fixed
+- **One corrupt scheduler job aborted the due sweep for every job.**
+  A stored row with an unparseable schedule, `@at:` value,
+  `last_run` or `created_ts` (hand-edited store, or a database
+  written before add-time validation) raised straight out of
+  `due_jobs`/`run_due`, so no job ran at all; a naive stored
+  timestamp crashed the aware/naive comparison the same way (all
+  verified before the fix). A corrupt job is now simply not due and
+  the healthy jobs still fire; naive timestamps read as local time.
+  `Scheduler.add` also rejects malformed fields cleanly instead of
+  leaking raw errors or storing poison: a non-string
+  prompt/command/model alias (`AttributeError` before), a
+  non-boolean `enabled` (raw `int()` error), and an unparseable
+  `last_run`/`created_ts`; a blank model alias normalizes to
+  `claude`. `job_runs` validates its limit too — SQLite treated
+  `LIMIT -1` as "no limit" and a string limit leaked a raw sqlite
+  error. Pinned by `test_corrupt_stored_job_does_not_block_due_sweep`
+  and `test_add_rejects_malformed_job_fields` in
+  `tests/test_scheduler.py`; `docs/scheduler.md` now states the rule.
+
 ## [0.6.80] - 2026-12-31
 
 ### Fixed

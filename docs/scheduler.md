@@ -51,6 +51,13 @@ The store also refuses a blank job name, an unknown job type, a
 cron/at job with neither a prompt nor a command, and an `at` job on
 a cron schedule (which would recur instead of running once) — a job
 that cannot run as labeled is rejected at add time, never stored.
+Malformed fields (a non-string prompt/command/model, a non-boolean
+`enabled`, an unparseable `last_run`/`created_ts`) are likewise
+rejected with a clean error. And if a corrupt row is already in the
+database (hand-edited, or written before this validation existed),
+`run-due` skips that one job instead of aborting the whole sweep —
+the healthy jobs still fire. A stored timestamp without a timezone
+is read as local time.
 
 ## Safety: unattended jobs can't ask
 

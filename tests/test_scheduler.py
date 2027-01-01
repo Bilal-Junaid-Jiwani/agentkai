@@ -717,3 +717,80 @@ def test_run_due_continues_past_shell_timeout(tmp_path, monkeypatch):
         "slow": "error", "quick": "done"}
     assert len(calls) == 2
     s.close()
+
+
+def test_corrupt_stored_job_does_not_block_due_sweep(tmp_path):
+    """One corrupt row used to abort due_jobs/run_due for every job.
+
+    A hand-edited or pre-validation store can hold an unparseable
+    schedule, @at: value, last_run or created_ts; each raised straight
+    out of the sweep, so no job ran at all (verified before the fix).
+    Corrupt jobs are simply not due; healthy jobs still fire. A naive
+    stored timestamp means local time instead of crashing the
+    aware/naive comparison.
+    """
+    log: list[str] = []
+    s = Scheduler(db=tmp_path / "sched.db", agent_factory=fake_factory(log))
+    s.add(Job(name="good", schedule="* * * * *", prompt="hi",
+              created_ts=dt("2026-09-29T10:00").isoformat()))
+    corrupt = [
+        ("bad-last-run", "* * * * *", "cron", "not-a-date",
+         dt("2026-09-29T10:00").isoformat()),
+        ("bad-created", "* * * * *", "cron", "", "garbage"),
+        ("bad-schedule", "garbage", "cron", "",
+         dt("2026-09-29T10:00").isoformat()),
+        ("bad-at", "@at:not-a-date", "at", "", ""),
+        ("naive-last-run", "* * * * *", "cron", "2026-09-29T10:00:00", ""),
+    ]
+    for name, schedule, job_type, last_run, created_ts in corrupt:
+        s.conn.execute(
+            "INSERT INTO jobs (name, schedule, command, prompt, "
+            "model_alias, job_type, enabled, last_run, created_ts) "
+            "VALUES (?, ?, '', 'hi', 'claude', ?, 1, ?, ?)",
+            (name, schedule, job_type, last_run, created_ts))
+    s.conn.commit()
+    due = {j.name for j in s.due_jobs(now=dt("2026-09-29T10:07"))}
+    assert due == {"good", "naive-last-run"}
+    results = s.run_due(now=dt("2026-09-29T10:07"))
+    assert {r["name"]: r["status"] for r in results} == {
+        "good": "done", "naive-last-run": "done"}
+    # A naive `now` is local time too, not a TypeError.
+    assert isinstance(s.due_jobs(now=datetime(2026, 9, 29, 10, 7)), list)
+    s.close()
+
+
+def test_add_rejects_malformed_job_fields(tmp_path):
+    """Malformed fields fail cleanly at add time, never stored.
+
+    A non-string prompt/command leaked a raw AttributeError,
+    enabled="yes" a raw int() ValueError, and a garbage
+    last_run/created_ts was stored and then crashed every due sweep.
+    job_runs likewise: LIMIT -1 meant "no limit" in SQLite and a
+    string limit leaked a raw sqlite error.
+    """
+    s = Scheduler(db=tmp_path / "sched.db", agent_factory=fake_factory([]))
+    bad_jobs = [
+        Job(name="a", schedule="* * * * *", prompt=123),
+        Job(name="b", schedule="* * * * *", command=["ls"]),
+        Job(name="c", schedule="* * * * *", prompt="hi", model_alias=123),
+        Job(name="d", schedule="* * * * *", prompt="hi", enabled="yes"),
+        Job(name="e", schedule="* * * * *", prompt="hi",
+            last_run="not-a-date"),
+        Job(name="f", schedule="* * * * *", prompt="hi",
+            created_ts="garbage"),
+    ]
+    for job in bad_jobs:
+        with pytest.raises(ValueError):
+            s.add(job)
+    assert s.list() == []
+    for bad_limit in (-1, 0, "5", True, None):
+        with pytest.raises(ValueError):
+            s.job_runs(limit=bad_limit)
+    with pytest.raises(ValueError):
+        s.due_jobs(now="2026-09-29T10:07")
+    # A blank model alias normalizes to the default, as listings
+    # already assumed, instead of failing only when the job fires.
+    s.add(Job(name="ok", schedule="* * * * *", prompt="hi",
+              model_alias="  "))
+    assert s.get("ok").model_alias == "claude"
+    s.close()

@@ -92,6 +92,29 @@ def _now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _parse_stored_ts(value: object, field: str) -> datetime | None:
+    """Parse a stored ISO timestamp; naive means local time.
+
+    ``_stamp`` always writes aware timestamps, but a job can carry a
+    naive one (hand-edited store, imported job, direct ``Job(...)``
+    use) — comparing that against an aware ``now`` raised ``TypeError``
+    and aborted the whole due sweep. Empty means "never", anything
+    unparseable is a ``ValueError`` naming the field.
+    """
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError(
+            f"{field} must be an ISO timestamp string, "
+            f"got {type(value).__name__}")
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{field} is not a valid ISO timestamp: "
+                         f"{value!r}") from None
+    return dt if dt.tzinfo is not None else dt.astimezone()
+
+
 # -- cron ------------------------------------------------------------------
 
 _CRON_RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]  # min hr dom mon dow
@@ -424,6 +447,24 @@ class Scheduler:
         if not isinstance(job.name, str) or not job.name.strip():
             raise ValueError("job name must not be empty")
         job.name = job.name.strip()
+        # Text/flag fields are checked here too: a non-string prompt
+        # or command used to leak a raw AttributeError out of the
+        # strip() below, enabled="yes" a raw int() ValueError, and a
+        # garbage last_run/created_ts was stored happily, then crashed
+        # every later due sweep (see _is_due). Reject them cleanly at
+        # add time instead of storing a job that poisons the store.
+        for field in ("command", "prompt", "model_alias"):
+            if not isinstance(getattr(job, field), str):
+                raise ValueError(
+                    f"job {field} must be a string, "
+                    f"got {type(getattr(job, field)).__name__}")
+        if not isinstance(job.enabled, bool):
+            raise ValueError(
+                f"job enabled must be a boolean, "
+                f"got {type(job.enabled).__name__}")
+        _parse_stored_ts(job.last_run, "last_run")
+        _parse_stored_ts(job.created_ts, "created_ts")
+        job.model_alias = job.model_alias.strip() or "claude"
         if job.job_type not in ("cron", "at", "heartbeat", "dreaming"):
             raise ValueError(
                 f"unknown job type {job.job_type!r}; expected one of "
@@ -619,6 +660,15 @@ class Scheduler:
     def job_runs(self, name: str | None = None,
                  limit: int = 50) -> list[dict]:
         """Execution history, newest first."""
+        if name is not None and not isinstance(name, str):
+            raise ValueError(
+                f"job name must be a string, got {type(name).__name__}")
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            # SQLite treats LIMIT -1 as "no limit" (the whole history,
+            # not the bounded page asked for) and a string limit
+            # leaked a raw sqlite IntegrityError.
+            raise ValueError("job_runs limit must be a positive integer")
         if name:
             rows = self.conn.execute(
                 "SELECT * FROM job_runs WHERE name=? ORDER BY id DESC "
@@ -632,7 +682,12 @@ class Scheduler:
 
     def due_jobs(self, now: datetime | None = None) -> list[Job]:
         """Enabled jobs whose schedule fires at or before ``now``."""
+        if now is not None and not isinstance(now, datetime):
+            raise ValueError(
+                f"now must be a datetime, got {type(now).__name__}")
         now = now or _now()
+        if now.tzinfo is None:
+            now = now.astimezone()
         due: list[Job] = []
         for job in self.list(enabled_only=True):
             if self._is_due(job, now):
@@ -640,23 +695,31 @@ class Scheduler:
         return due
 
     def _is_due(self, job: Job, now: datetime) -> bool:
-        last = (datetime.fromisoformat(job.last_run) if job.last_run
-                else None)
-        if job.is_oneshot:
-            if last is not None:
-                return False  # already ran
-            return parse_at(job.schedule) <= now
-        anchor = last or (datetime.fromisoformat(job.created_ts)
-                          if job.created_ts else now - timedelta(seconds=1))
+        # One corrupt stored job must never abort the sweep for every
+        # other job: an unparseable schedule, @at: value, last_run or
+        # created_ts (hand-edited store, pre-validation database)
+        # raised straight out of due_jobs/run_due, so NO job ran —
+        # verified before the fix. A job whose stored fields cannot
+        # be read is simply not due, like a cron schedule with no
+        # occurrence in the horizon already was; the healthy jobs
+        # still fire. add() now rejects such fields up front, so
+        # this only covers rows written outside it.
         try:
+            last = _parse_stored_ts(job.last_run, "last_run")
+            if job.is_oneshot:
+                if last is not None:
+                    return False  # already ran
+                return parse_at(job.schedule) <= now
+            anchor = last or _parse_stored_ts(job.created_ts,
+                                              "created_ts") \
+                or now - timedelta(seconds=1)
             nxt = cron_next(job.schedule, anchor)
-        except ValueError:
+        except (ValueError, TypeError, OverflowError, AttributeError):
             return False
         return nxt <= now
 
     def run_due(self, now: datetime | None = None) -> list[dict]:
         """Run every due job. Returns one result dict per job executed."""
-        now = now or _now()
         return [self.run_job(job.name) for job in self.due_jobs(now)]
 
     def close(self) -> None:
