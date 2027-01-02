@@ -28,40 +28,64 @@ class WidgetError(Exception):
 
 # ---- builders ---------------------------------------------------------------
 
+# ---- builder input checks ---------------------------------------------------
+# validate_widget enforces these invariants on raw payloads (0.6.62), but
+# the builders themselves trusted their arguments: str() invented ids like
+# "['x']" from a list, bool("false") inverted allow_multiple/required to
+# True, a non-string question crashed with AttributeError, and create_card
+# emitted a body validate_widget itself rejects. Builders now refuse the
+# same malformed input with WidgetError, so builder output always
+# validates.
+
+def _builder_text(value, what: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value.strip()):
+        raise WidgetError(f"{what} must be a string" if allow_empty
+                          else f"{what} must be a non-empty string")
+    return value.strip() if not allow_empty else value
+
+
+def _builder_bool(value, what: str) -> bool:
+    if not isinstance(value, bool):
+        raise WidgetError(f"{what} must be a boolean")
+    return value
+
+
+def _builder_list(value, what: str) -> list:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise WidgetError(f"{what} needs a non-empty list")
+    return list(value)
+
+
 def create_options(question: str, options: list[dict],
                    allow_multiple: bool = False,
                    title: str | None = None) -> dict:
     """Tappable option buttons. Each option: {"id", "label", "description"?}."""
-    question = question.strip()
-    if not question:
-        raise WidgetError("options widget needs a non-empty question")
-    if not options:
-        raise WidgetError("options widget needs at least one option")
+    question = _builder_text(question, "options widget question")
+    options = _builder_list(options, "options widget")
     norm = []
     seen = set()
     for i, opt in enumerate(options):
         if not isinstance(opt, dict):
             raise WidgetError(f"option {i} must be a dict")
-        oid = str(opt.get("id", f"opt-{i}")).strip()
-        label = str(opt.get("label", "")).strip()
-        if not oid or not label:
-            raise WidgetError(f"option {i} needs non-empty 'id' and 'label'")
+        oid = _builder_text(opt.get("id", f"opt-{i}"), f"option {i} 'id'")
+        label = _builder_text(opt.get("label"), f"option {i} 'label'")
         if oid in seen:
             raise WidgetError(f"duplicate option id {oid!r}")
         seen.add(oid)
         item: dict[str, Any] = {"id": oid, "label": label}
         if opt.get("description"):
-            item["description"] = str(opt["description"])
+            item["description"] = _builder_text(
+                opt["description"], f"option {i} 'description'")
         norm.append(item)
     payload: dict[str, Any] = {
         "version": PROTOCOL_VERSION,
         "type": "options",
         "question": question,
         "options": norm,
-        "allow_multiple": bool(allow_multiple),
+        "allow_multiple": _builder_bool(allow_multiple, "'allow_multiple'"),
     }
-    if title:
-        payload["title"] = title
+    if title is not None:
+        payload["title"] = _builder_text(title, "options widget title")
     return payload
 
 
@@ -73,21 +97,17 @@ def create_form(title: str, fields: list[dict],
     Optional keys: required (bool), placeholder, options (for select —
     same shape as create_options options), default.
     """
-    title = title.strip()
-    if not title:
-        raise WidgetError("form widget needs a non-empty title")
-    if not fields:
-        raise WidgetError("form widget needs at least one field")
+    title = _builder_text(title, "form widget title")
+    fields = _builder_list(fields, "form widget")
+    submit_label = _builder_text(submit_label, "form 'submit_label'")
     norm = []
     seen = set()
     for i, f in enumerate(fields):
         if not isinstance(f, dict):
             raise WidgetError(f"field {i} must be a dict")
-        fid = str(f.get("id", "")).strip()
-        ftype = str(f.get("type", "")).strip()
-        label = str(f.get("label", "")).strip()
-        if not fid or not label:
-            raise WidgetError(f"field {i} needs non-empty 'id' and 'label'")
+        fid = _builder_text(f.get("id"), f"field {i} 'id'")
+        ftype = _builder_text(f.get("type"), f"field {fid!r} 'type'")
+        label = _builder_text(f.get("label"), f"field {fid!r} 'label'")
         if ftype not in FORM_FIELD_TYPES:
             raise WidgetError(
                 f"field {fid!r}: unknown type {ftype!r} "
@@ -97,11 +117,15 @@ def create_form(title: str, fields: list[dict],
         seen.add(fid)
         item: dict[str, Any] = {
             "id": fid, "type": ftype, "label": label,
-            "required": bool(f.get("required", False)),
+            "required": _builder_bool(
+                f.get("required", False), f"field {fid!r} 'required'"),
         }
-        for key in ("placeholder", "default"):
-            if f.get(key) is not None:
-                item[key] = f[key]
+        if f.get("placeholder") is not None:
+            item["placeholder"] = _builder_text(
+                f["placeholder"], f"field {fid!r} 'placeholder'",
+                allow_empty=True)
+        if f.get("default") is not None:
+            item["default"] = f["default"]
         if ftype == "select":
             item["options"] = create_options(
                 "select", f.get("options", []))["options"]
@@ -123,22 +147,22 @@ def create_card(title: str, body: str,
     Actions: [{"id", "label", "style"?}] where style is
     "primary" | "secondary" | "danger" (default "secondary").
     """
-    title = title.strip()
-    if not title:
-        raise WidgetError("card widget needs a non-empty title")
+    title = _builder_text(title, "card widget title")
+    body = _builder_text(body, "card widget body", allow_empty=True)
+    if actions is not None and not isinstance(actions, (list, tuple)):
+        raise WidgetError("card widget 'actions' must be a list")
     norm_actions = []
     seen = set()
     for i, a in enumerate(actions or []):
         if not isinstance(a, dict):
             raise WidgetError(f"action {i} must be a dict")
-        aid = str(a.get("id", "")).strip()
-        label = str(a.get("label", "")).strip()
-        if not aid or not label:
-            raise WidgetError(f"action {i} needs non-empty 'id' and 'label'")
+        aid = _builder_text(a.get("id"), f"action {i} 'id'")
+        label = _builder_text(a.get("label"), f"action {aid!r} 'label'")
         if aid in seen:
             raise WidgetError(f"duplicate action id {aid!r}")
         seen.add(aid)
-        style = str(a.get("style", "secondary"))
+        style = _builder_text(a.get("style", "secondary"),
+                              f"action {aid!r} 'style'")
         if style not in ("primary", "secondary", "danger"):
             raise WidgetError(f"action {aid!r}: unknown style {style!r}")
         norm_actions.append({"id": aid, "label": label, "style": style})
@@ -150,15 +174,17 @@ def create_card(title: str, body: str,
     }
     if norm_actions:
         payload["actions"] = norm_actions
-    if image_url:
-        payload["image_url"] = image_url
+    if image_url is not None:
+        payload["image_url"] = _builder_text(image_url, "card 'image_url'")
     return payload
 
 
 def create_map(latitude: float, longitude: float, label: str = "",
                zoom: int = 14) -> dict:
     """A map pin. Clients render with their own map tiles."""
-    if isinstance(latitude, bool) or isinstance(longitude, bool):
+    if isinstance(latitude, bool) or isinstance(longitude, bool) \
+            or not isinstance(latitude, (int, float)) \
+            or not isinstance(longitude, (int, float)):
         raise WidgetError("map widget needs numeric latitude/longitude")
     try:
         lat = float(latitude)
@@ -167,12 +193,12 @@ def create_map(latitude: float, longitude: float, label: str = "",
         raise WidgetError("map widget needs numeric latitude/longitude")
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise WidgetError("latitude must be -90..90, longitude -180..180")
-    if isinstance(zoom, bool):
+    label = _builder_text(label, "map widget label", allow_empty=True)
+    if isinstance(zoom, bool) or not isinstance(zoom, int):
+        # int(14.9) silently truncated, int("14") guessed; validate_widget
+        # only accepts a real integer zoom, so the builder does too.
         raise WidgetError("map widget zoom must be an integer")
-    try:
-        zoom = max(1, min(int(zoom), 20))
-    except (TypeError, ValueError, OverflowError):
-        raise WidgetError("map widget zoom must be an integer")
+    zoom = max(1, min(zoom, 20))
     return {
         "version": PROTOCOL_VERSION,
         "type": "map",

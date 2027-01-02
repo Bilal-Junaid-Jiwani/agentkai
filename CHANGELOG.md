@@ -3,6 +3,26 @@
 All notable changes to agentkai are documented here. Versioning follows
 [SemVer](https://semver.org/): MINOR for features, PATCH for fixes.
 
+## [0.6.82] - 2027-01-02
+
+### Fixed
+- **Widget builders invented values from malformed input and emitted
+  payloads `validate_widget` itself rejects.** Validation was hardened
+  in 0.6.62, but the builders trusted their arguments (all verified
+  before the fix): a list option id was `str()`-ed into `"['x']"`, a
+  numeric label into `"123"`, `allow_multiple="false"` and a form
+  field's `required="false"` both inverted to `True` via `bool()`, a
+  non-string question/title crashed with raw `AttributeError`,
+  `create_card` happily emitted a non-string `body`/`image_url`, and
+  `create_map` silently truncated `zoom=14.9` to 14 and accepted
+  string coordinates validation refuses. Builders now raise
+  `WidgetError` for non-string text/ids/labels, non-boolean
+  `allow_multiple`/`required`, non-list options/fields/actions, and
+  non-integer zoom / non-numeric coordinates — so builder output
+  always passes `validate_widget`. Pinned by
+  `test_builders_reject_malformed_input_instead_of_inventing_it` in
+  `tests/test_widgets.py`; `docs/channels.md` now states the rule.
+
 ## [0.6.81] - 2027-01-01
 
 ### Fixed

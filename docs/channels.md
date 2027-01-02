@@ -91,7 +91,10 @@ arrive as readable errors, not crashes.
 The agent can send interactive UI — option buttons, small forms, info
 cards, map pins — via the `render_widget` tool. Each channel renders
 them natively (Telegram buttons, Discord embeds, …). See the widget
-protocol in `src/agentkai/widgets/PROTOCOL.md`.
+protocol in `src/agentkai/widgets/PROTOCOL.md`. The widget builders
+and `validate_widget` enforce the same rules: malformed input (a
+non-string label, `allow_multiple="false"`, a fractional zoom) is a
+`WidgetError`, never a silently invented or inverted value.
 
 ## Limits
 

@@ -143,3 +143,44 @@ def test_render_widget_tool():
     assert out["type"] == "options" and out["question"] == "Tea?"
     bad = tool.run(widget={"version": 1, "type": "nope"})
     assert bad.startswith("ERROR:")
+
+
+def test_builders_reject_malformed_input_instead_of_inventing_it():
+    """Builders trusted their arguments while validate_widget did not:
+    str() invented option ids like "['x']", bool("false") inverted
+    allow_multiple/required to True, a non-string question crashed with
+    AttributeError, and create_card emitted a body validate rejects."""
+    bad_builds = [
+        lambda: create_options(123, [{"id": "a", "label": "A"}]),
+        lambda: create_options("q", "notalist"),
+        lambda: create_options("q", [{"id": ["x"], "label": "A"}]),
+        lambda: create_options("q", [{"id": "a", "label": 123}]),
+        lambda: create_options("q", [{"id": "a", "label": "A",
+                                      "description": ["d"]}]),
+        lambda: create_options("q", [{"id": "a", "label": "A"}],
+                               allow_multiple="false"),
+        lambda: create_options("q", [{"id": "a", "label": "A"}],
+                               title=["t"]),
+        lambda: create_form("T", [{"id": "a", "type": "text",
+                                   "label": "A", "required": "false"}]),
+        lambda: create_form("T", [{"id": "a", "type": "text",
+                                   "label": "A"}], submit_label=123),
+        lambda: create_card("T", 123),
+        lambda: create_card("T", "b", image_url=["https://x/y.png"]),
+        lambda: create_card("T", "b", actions="notalist"),
+        lambda: create_map("31", 67),
+        lambda: create_map(31, 67, label=123),
+        lambda: create_map(31, 67, zoom=14.9),
+        lambda: create_map(31, 67, zoom="14"),
+    ]
+    for build in bad_builds:
+        with pytest.raises(WidgetError):
+            build()
+    # Well-formed builder output still validates unchanged.
+    for payload in (
+            create_options("q", [{"label": "A"}], allow_multiple=True),
+            create_form("T", [{"id": "a", "type": "text", "label": "A",
+                               "required": False, "placeholder": "hi"}]),
+            create_card("T", "", image_url="https://example.com/i.png"),
+            create_map(31, 67, label="", zoom=99)):
+        assert validate_widget(payload) is payload
