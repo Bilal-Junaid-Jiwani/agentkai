@@ -178,7 +178,7 @@ Reply `APPROVE a1b2c3d4` or `DENY a1b2c3d4`.
 <h2 id="voice-notes">Voice notes</h2>
 <p>Channels download incoming voice notes and transcribe them before the agent sees the message (<a href="voice.html">voice.md</a>). Transcription failures arrive as readable errors, not crashes.</p>
 <h2 id="widgets">Widgets</h2>
-<p>The agent can send interactive UI — option buttons, small forms, info cards, map pins — via the <code>render_widget</code> tool. Each channel renders them natively (Telegram buttons, Discord embeds, …). See the widget protocol in <code>src/agentkai/widgets/PROTOCOL.md</code>.</p>
+<p>The agent can send interactive UI — option buttons, small forms, info cards, map pins — via the <code>render_widget</code> tool. Each channel renders them natively (Telegram buttons, Discord embeds, …). See the widget protocol in <code>src/agentkai/widgets/PROTOCOL.md</code>. The widget builders and <code>validate_widget</code> enforce the same rules: malformed input (a non-string label, <code>allow_multiple="false"</code>, a fractional zoom) is a <code>WidgetError</code>, never a silently invented or inverted value.</p>
 <h2 id="limits">Limits</h2>
 <ul>
 <li>Text-first: image/voice <strong>output</strong> in chat is not in v1; non-text inbound Telegram/Discord messages are ignored (voice notes excepted).
